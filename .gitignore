@@ -1,0 +1,10 @@
+bin/
+obj/
+.vs/
+*.user
+certs/
+*.db
+*.db-shm
+*.db-wal
+TestResults/
+.superpowers/
