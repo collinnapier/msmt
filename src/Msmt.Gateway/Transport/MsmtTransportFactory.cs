@@ -15,7 +15,9 @@ public static class MsmtTransportFactory
         MsmtCredentials credentials = LoadCredentials(options);
         return options.Mode switch
         {
-            _ => throw new NotSupportedException($"Transport mode {options.Mode} is not implemented."),
+            TransportMode.Message => new MessageModeTransport(options, credentials, loggerFactory.CreateLogger<MessageModeTransport>()),
+            TransportMode.Session => new SessionModeTransport(options, credentials, loggerFactory.CreateLogger<SessionModeTransport>()),
+            _ => throw new NotSupportedException($"Transport mode {options.Mode} is not supported."),
         };
     }
 }
