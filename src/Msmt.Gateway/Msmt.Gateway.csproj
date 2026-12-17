@@ -20,4 +20,8 @@
   <ItemGroup>
     <InternalsVisibleTo Include="Msmt.Gateway.Tests" />
   </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="Api/Console/index.html" LogicalName="Msmt.Gateway.Console.index.html" />
+  </ItemGroup>
 </Project>

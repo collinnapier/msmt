@@ -44,7 +44,19 @@ dotnet run --project src/Msmt.Gateway --launch-profile NodeA   # HTTP :6001, MSM
 dotnet run --project src/Msmt.Gateway --launch-profile NodeB   # HTTP :6002, MSMT :5002, DB node-b.db
 ```
 
-Queue a message on Node A for Node B (PowerShell):
+Then open the **message console** for each node in a browser:
+**http://localhost:6001/** (Node A) and **http://localhost:6002/** (Node B).
+
+- Write a message on the left: choose the peer and precedence (R/P/O/Z/Y), and fill in originator,
+  addressee, date-time group, subject and text. The box under the form shows the exact ACP-128 text that
+  goes on the wire; choose **Edit raw text** to type it yourself.
+- **Send message** queues it. Under **Traffic › Sent** you can watch it go from `Pending` to `Sent`, or to
+  `Failed` (with the error and a **Retry** button).
+- **Traffic › Received** lists what peers delivered, with the sender's certificate and the full text.
+  Both lists refresh every 2 seconds.
+- **Check peers** runs the reachability check against each configured peer.
+
+The same actions are available from the HTTP API. To queue a message on Node A for Node B (PowerShell):
 
 ```powershell
 $body = @{
@@ -84,7 +96,9 @@ The OpenAPI document is at `http://localhost:6001/openapi/v1.json`.
 | `GET /messages/outbound/{id}` | One outbound row. |
 | `POST /messages/outbound/{id}/retry` | Re-queue a `Failed` row (409 otherwise). |
 | `GET /messages/inbound` | Newest 100 received messages. |
-| `GET /health` | Node, mode, listener port and per-peer status. |
+| `GET /health` | Node, mode, listener port and per-peer status (contacts each peer). |
+| `GET /node` | Node, mode and configured peer names (configuration only, no network calls). |
+| `GET /` | The message console page. |
 
 ## Modes
 

@@ -73,6 +73,30 @@ public sealed class ApiTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Root_ServesTestConsolePage()
+    {
+        HttpResponseMessage response = await node.Client.GetAsync("/");
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal("text/html", response.Content.Headers.ContentType!.MediaType);
+        string html = await response.Content.ReadAsStringAsync();
+        Assert.Contains("<title>MSMT message console</title>", html);
+        Assert.Contains("/messages/inbound", html);
+    }
+
+    [Fact]
+    public async Task Node_ReportsIdentityWithoutContactingPeers()
+    {
+        JsonElement info = await node.GetJsonAsync("/node");
+
+        Assert.Equal("node-a", info.GetProperty("node").GetString());
+        Assert.Equal("Message", info.GetProperty("mode").GetString());
+        Assert.Equal(1, info.GetProperty("rekeyLimit").GetInt32());
+        Assert.Equal(["node-b"], info.GetProperty("peers").EnumerateArray().Select(p => p.GetString()!).ToArray());
+        Assert.Equal(["Routine", "Priority", "Immediate", "Flash", "FlashOverride"], info.GetProperty("precedences").EnumerateArray().Select(p => p.GetString()!).ToArray());
+    }
+
+    [Fact]
     public async Task Health_ReportsNodeAndPeers()
     {
         JsonElement health = await node.GetJsonAsync("/health");

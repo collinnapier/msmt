@@ -1,0 +1,472 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MSMT message console</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='%231d2a23'/%3E%3Crect x='2' y='2' width='3' height='12' fill='%23b3261e'/%3E%3C/svg%3E">
+<style>
+  :root {
+    --paper: #e9ece4;      /* signal-office paper */
+    --sheet: #f7f8f3;      /* message form */
+    --ink: #1d2a23;        /* field-green black */
+    --ink-soft: #55625a;
+    --rule: #b8c0b1;
+    --tape: #fbfbf4;
+    --flash-override: #6d1515;
+    --flash: #b3261e;
+    --immediate: #c27200;
+    --priority: #2d5c8a;
+    --routine: #6b7468;
+    --ok: #2f6b3f;
+    --bad: #a12a22;
+    --display: "Bahnschrift", "DIN Alternate", "Arial Narrow", "Roboto Condensed", sans-serif;
+    --text: "Segoe UI", "Helvetica Neue", Arial, sans-serif;
+    --teletype: "Consolas", "Cascadia Mono", "Liberation Mono", "Menlo", monospace;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--paper); color: var(--ink); font: 15px/1.5 var(--text); }
+  button, input, select, textarea { font: inherit; color: inherit; }
+  :focus-visible { outline: 3px solid var(--priority); outline-offset: 2px; }
+  input[type=checkbox] { accent-color: var(--ink); }
+
+  header {
+    display: flex; flex-wrap: wrap; align-items: baseline; gap: .5rem 1.5rem;
+    padding: 1.25rem clamp(1rem, 3vw, 2.5rem) 1rem; border-bottom: 2px solid var(--ink);
+  }
+  header h1 { margin: 0; font: 600 clamp(1.9rem, 4vw, 2.6rem)/1 var(--display); letter-spacing: .01em; }
+  header .station { color: var(--ink-soft); }
+  header .peers { margin-left: auto; display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
+  .peer { display: inline-flex; align-items: center; gap: .4rem; padding: .15rem .6rem; border: 1px solid var(--rule); border-radius: 2px; background: var(--sheet); }
+  .peer .dot { width: .6rem; height: .6rem; border-radius: 50%; background: var(--rule); }
+  .peer[data-state="reachable"] .dot, .peer[data-state="connected"] .dot { background: var(--ok); }
+  .peer[data-state="unreachable"] .dot, .peer[data-state="disconnected"] .dot { background: var(--bad); }
+
+  main { display: grid; grid-template-columns: minmax(20rem, 30rem) 1fr; gap: clamp(1rem, 3vw, 2.5rem); padding: 1.5rem clamp(1rem, 3vw, 2.5rem) 3rem; }
+  main > section { min-width: 0; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+  h2 { margin: 0 0 .75rem; font: 600 1.35rem/1.2 var(--display); }
+
+  /* Compose: a message form */
+  .form { background: var(--sheet); border: 1px solid var(--rule); padding: 1.25rem; }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: .75rem; }
+  label { display: block; font-size: .85rem; color: var(--ink-soft); margin-bottom: .2rem; }
+  .field { margin-bottom: .85rem; }
+  input[type=text], select, textarea {
+    width: 100%; padding: .45rem .55rem; background: #fff; border: 1px solid var(--rule); border-radius: 2px;
+  }
+  textarea { font-family: var(--teletype); font-size: .9rem; line-height: 1.45; resize: vertical; }
+  .inline { display: flex; gap: .4rem; }
+  .inline input { flex: 1; }
+
+  fieldset.prec { border: 0; padding: 0; margin: 0 0 .85rem; }
+  fieldset.prec legend { font-size: .85rem; color: var(--ink-soft); margin-bottom: .3rem; padding: 0; }
+  .prec-options { display: grid; grid-template-columns: repeat(5, 1fr); border: 1px solid var(--ink); }
+  .prec-options label { margin: 0; color: var(--ink); text-align: center; cursor: pointer; position: relative; }
+  .prec-options input { position: absolute; opacity: 0; inset: 0; cursor: pointer; }
+  .prec-options label { display: flex; }
+  .prec-options span { flex: 1; display: block; padding: .35rem .2rem; font: 600 .8rem/1.2 var(--display); border-left: 1px solid var(--rule); }
+  .prec-options label:first-child span { border-left: 0; }
+  .prec-options b { display: block; font: 700 1.25rem/1 var(--teletype); }
+  .prec-options input:checked + span { background: var(--c); color: #fff; }
+  .prec-options input:focus-visible + span { outline: 3px solid var(--priority); outline-offset: -3px; }
+
+  .tape-head { display: flex; align-items: baseline; justify-content: space-between; gap: 1rem; margin-top: .25rem; }
+  .tape-head label { margin: 0; }
+  .linkish { background: none; border: 0; padding: 0; color: var(--priority); text-decoration: underline; cursor: pointer; font-size: .85rem; }
+  pre.tape {
+    margin: .3rem 0 1rem; padding: .9rem 1rem; max-height: 22rem; overflow: auto;
+    background: var(--tape); border: 1px dashed var(--ink-soft); border-left: 6px solid var(--prec-color, var(--routine));
+    font: .9rem/1.45 var(--teletype); white-space: pre-wrap; word-break: break-word;
+  }
+  .actions { display: flex; align-items: center; gap: 1rem; flex-wrap: wrap; }
+  .primary { padding: .6rem 1.3rem; background: var(--ink); color: var(--sheet); border: 0; border-radius: 2px; font: 600 1rem var(--display); cursor: pointer; }
+  .primary:disabled { opacity: .5; cursor: progress; }
+  .secondary { padding: .35rem .8rem; background: transparent; border: 1px solid var(--ink); border-radius: 2px; cursor: pointer; }
+  .status { font-size: .9rem; }
+  .status.error { color: var(--bad); }
+  .status.ok { color: var(--ok); }
+
+  /* Traffic log */
+  .traffic-head { display: flex; align-items: center; gap: 1rem; flex-wrap: wrap; margin-bottom: .75rem; }
+  .traffic-head h2 { margin: 0; }
+  [role=tablist] { display: inline-flex; border: 1px solid var(--ink); }
+  [role=tab] { padding: .35rem 1rem; background: transparent; border: 0; cursor: pointer; }
+  [role=tab][aria-selected=true] { background: var(--ink); color: var(--sheet); }
+  .refresh { margin-left: auto; font-size: .85rem; color: var(--ink-soft); display: flex; align-items: center; gap: .4rem; }
+
+  ol.log { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--rule); }
+  ol.log > li { border-bottom: 1px solid var(--rule); background: var(--sheet); border-left: 6px solid var(--c, var(--rule)); }
+  ol.log > li.fresh { animation: arrive 1.6s ease-out; }
+  @keyframes arrive { from { background: #fff6c9; } to { background: var(--sheet); } }
+  @media (prefers-reduced-motion: reduce) { ol.log > li.fresh { animation: none; } }
+  .row { display: grid; grid-template-columns: 2.2rem 1fr auto; gap: .75rem; align-items: center; width: 100%; padding: .6rem .9rem; background: none; border: 0; text-align: left; cursor: pointer; }
+  .row .prosign { font: 700 1.4rem/1 var(--teletype); color: var(--c, var(--ink-soft)); text-align: center; }
+  .row .what { min-width: 0; }
+  .row .first, .row .meta { display: block; }
+  .row .first { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .row .meta { font-size: .82rem; color: var(--ink-soft); }
+  .badge { font: 600 .8rem/1 var(--display); padding: .3rem .55rem; border: 1px solid currentColor; border-radius: 2px; white-space: nowrap; }
+  .badge.Sent, .badge.Received { color: var(--ok); }
+  .badge.Pending, .badge.Sending { color: var(--immediate); }
+  .badge.Failed { color: var(--bad); }
+  .detail { padding: 0 .9rem .9rem 3.85rem; }
+  .detail pre { margin: 0 0 .6rem; padding: .7rem .9rem; background: var(--tape); border: 1px dashed var(--rule); font: .85rem/1.45 var(--teletype); white-space: pre-wrap; word-break: break-word; }
+  .detail dl { display: grid; grid-template-columns: max-content 1fr; gap: .15rem .9rem; margin: 0 0 .6rem; font-size: .85rem; }
+  .detail dt { color: var(--ink-soft); }
+  .detail dd { margin: 0; word-break: break-word; }
+  .empty { padding: 2rem 1rem; color: var(--ink-soft); background: var(--sheet); border: 1px dashed var(--rule); }
+  .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+
+  /* Narrow screens: last, so it overrides the rules above. */
+  @media (max-width: 520px) {
+    .grid2 { grid-template-columns: 1fr; gap: 0; }
+    .refresh { margin-left: 0; }
+    header .peers { margin-left: 0; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1 id="node-name">MSMT node</h1>
+  <span class="station" id="node-mode">Loading…</span>
+  <div class="peers" id="peers" aria-live="polite">
+    <button class="secondary" id="check-peers" type="button">Check peers</button>
+  </div>
+</header>
+
+<main>
+  <section aria-labelledby="compose-title">
+    <h2 id="compose-title">New message</h2>
+    <form class="form" id="compose" novalidate>
+      <div class="grid2">
+        <div class="field">
+          <label for="destination">To peer</label>
+          <select id="destination" required></select>
+        </div>
+        <div class="field">
+          <label for="classification">Classification</label>
+          <input type="text" id="classification" value="UNCLAS" list="classifications" autocomplete="off">
+          <datalist id="classifications">
+            <option value="UNCLAS"><option value="RESTRICTED"><option value="CONFIDENTIAL"><option value="SECRET">
+          </datalist>
+        </div>
+      </div>
+
+      <fieldset class="prec">
+        <legend>Precedence</legend>
+        <div class="prec-options" id="precedence"></div>
+      </fieldset>
+
+      <div class="grid2">
+        <div class="field">
+          <label for="originator">From (originator)</label>
+          <input type="text" id="originator" autocomplete="off">
+        </div>
+        <div class="field">
+          <label for="dtg">Date-time group</label>
+          <div class="inline">
+            <input type="text" id="dtg" autocomplete="off">
+            <button class="secondary" type="button" id="dtg-now" title="Set to the current time (UTC)">Now</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="field">
+        <label for="addressee">To (addressee)</label>
+        <input type="text" id="addressee" autocomplete="off">
+      </div>
+      <div class="field">
+        <label for="subject">Subject</label>
+        <input type="text" id="subject" autocomplete="off" value="TEST MESSAGE">
+      </div>
+      <div class="field">
+        <label for="text">Text</label>
+        <textarea id="text" rows="4">THIS IS A TEST OF THE MSMT LINK. ACKNOWLEDGE ON RECEIPT.</textarea>
+      </div>
+
+      <div class="tape-head">
+        <label for="raw" id="tape-label">Sent exactly as shown</label>
+        <button class="linkish" type="button" id="toggle-raw" aria-controls="tape raw">Edit raw text</button>
+      </div>
+      <pre class="tape" id="tape" aria-labelledby="tape-label"></pre>
+      <textarea id="raw" rows="14" hidden></textarea>
+
+      <div class="actions">
+        <button class="primary" type="submit" id="send">Send message</button>
+        <span class="status" id="send-status" role="status" aria-live="polite"></span>
+      </div>
+    </form>
+  </section>
+
+  <section aria-labelledby="traffic-title">
+    <div class="traffic-head">
+      <h2 id="traffic-title">Traffic</h2>
+      <div role="tablist" aria-label="Message direction">
+        <button role="tab" id="tab-in" aria-selected="true" aria-controls="log">Received <span id="count-in"></span></button>
+        <button role="tab" id="tab-out" aria-selected="false" aria-controls="log">Sent <span id="count-out"></span></button>
+      </div>
+      <label class="refresh"><input type="checkbox" id="auto" checked> Refresh every 2 s</label>
+    </div>
+    <ol class="log" id="log" role="tabpanel" aria-labelledby="tab-in"></ol>
+    <p class="empty" id="empty" hidden></p>
+  </section>
+</main>
+
+<script>
+(() => {
+  "use strict";
+  // ACP-128 precedence prosigns, lowest to highest.
+  const PREC = {
+    Routine:       { sign: "R", color: "var(--routine)" },
+    Priority:      { sign: "P", color: "var(--priority)" },
+    Immediate:     { sign: "O", color: "var(--immediate)" },
+    Flash:         { sign: "Z", color: "var(--flash)" },
+    FlashOverride: { sign: "Y", color: "var(--flash-override)" },
+  };
+  const BY_SIGN = Object.fromEntries(Object.entries(PREC).map(([name, p]) => [p.sign, name]));
+  const MONTHS = ["JAN","FEB","MAR","APR","MAY","JUN","JUL","AUG","SEP","OCT","NOV","DEC"];
+  const $ = id => document.getElementById(id);
+  const state = { node: "", tab: "in", seen: { in: new Set(), out: new Set() }, open: new Set(), raw: false, first: true };
+
+  const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+  const pad = n => String(n).padStart(2, "0");
+  const dtgNow = (d = new Date()) => `${pad(d.getUTCDate())}${pad(d.getUTCHours())}${pad(d.getUTCMinutes())}Z ${MONTHS[d.getUTCMonth()]} ${String(d.getUTCFullYear()).slice(-2)}`;
+  const when = iso => iso ? new Date(iso).toLocaleString(undefined, { dateStyle: "short", timeStyle: "medium" }) : "";
+
+  async function api(path, options) {
+    const res = await fetch(path, { headers: { "Content-Type": "application/json" }, ...options });
+    const body = res.headers.get("content-type")?.includes("json") ? await res.json() : null;
+    if (!res.ok) {
+      const detail = body?.errors ? Object.values(body.errors).flat().join(" ") : body?.error ?? body?.title ?? res.statusText;
+      throw new Error(detail || `HTTP ${res.status}`);
+    }
+    return body;
+  }
+
+  // ---- Compose ----
+  function selectedPrecedence() { return document.querySelector("input[name=prec]:checked")?.value ?? "Routine"; }
+
+  function buildBody() {
+    const p = PREC[selectedPrecedence()];
+    const to = $("addressee").value.trim().toUpperCase();
+    const from = $("originator").value.trim().toUpperCase();
+    const cls = $("classification").value.trim().toUpperCase();
+    const subj = $("subject").value.trim().toUpperCase();
+    const text = $("text").value.trim().toUpperCase();
+    return [
+      `${p.sign} ${$("dtg").value.trim()}`,
+      `FM ${from}`,
+      `TO ${to}`,
+      "BT",
+      cls,
+      subj ? `SUBJ: ${subj}` : null,
+      text,
+      "BT",
+      "NNNN",
+    ].filter(line => line !== null).join("\n");
+  }
+
+  function renderTape() {
+    const prec = selectedPrecedence();
+    $("tape").style.setProperty("--prec-color", PREC[prec].color);
+    $("raw").style.borderLeft = `6px solid ${PREC[prec].color}`;
+    if (!state.raw) $("tape").textContent = buildBody();
+  }
+
+  function setupCompose(info) {
+    $("destination").innerHTML = info.peers.map(p => `<option>${esc(p)}</option>`).join("");
+    $("precedence").innerHTML = info.precedences.map(name => {
+      const p = PREC[name] ?? { sign: "?", color: "var(--routine)" };
+      const label = name.replace(/([a-z])([A-Z])/g, "$1 $2");
+      return `<label style="--c:${p.color}"><input type="radio" name="prec" value="${esc(name)}"${name === "Routine" ? " checked" : ""}>` +
+             `<span><b aria-hidden="true">${p.sign}</b>${esc(label)}</span></label>`;
+    }).join("");
+    $("originator").value = info.node.toUpperCase();
+    $("addressee").value = (info.peers[0] ?? "").toUpperCase();
+    $("dtg").value = dtgNow();
+    renderTape();
+  }
+
+  $("compose").addEventListener("input", e => { if (e.target.id !== "raw") renderTape(); });
+  // Only the Send button sends: Enter in a single-line field would otherwise submit the form by accident.
+  $("compose").addEventListener("keydown", e => { if (e.key === "Enter" && e.target.matches("input")) e.preventDefault(); });
+  $("destination").addEventListener("change", () => { $("addressee").value = $("destination").value.toUpperCase(); renderTape(); });
+  $("dtg-now").addEventListener("click", () => { $("dtg").value = dtgNow(); renderTape(); });
+  $("toggle-raw").addEventListener("click", () => {
+    state.raw = !state.raw;
+    if (state.raw) $("raw").value = $("tape").textContent;
+    $("raw").hidden = !state.raw;
+    $("tape").hidden = state.raw;
+    $("toggle-raw").textContent = state.raw ? "Build from the fields above" : "Edit raw text";
+    $("tape-label").textContent = state.raw ? "Raw message text (sent exactly as typed)" : "Sent exactly as shown";
+    renderTape();
+    if (state.raw) $("raw").focus();
+  });
+
+  $("compose").addEventListener("submit", async e => {
+    e.preventDefault();
+    const status = $("send-status");
+    const body = state.raw ? $("raw").value : buildBody();
+    $("send").disabled = true;
+    status.className = "status";
+    status.textContent = "Queuing…";
+    try {
+      const created = await api("/messages", {
+        method: "POST",
+        body: JSON.stringify({
+          destination: $("destination").value,
+          precedence: selectedPrecedence(),
+          classification: $("classification").value.trim() || null,
+          originator: $("originator").value.trim() || null,
+          dtg: $("dtg").value.trim() || null,
+          body,
+        }),
+      });
+      status.className = "status ok";
+      status.textContent = `Queued as #${created.id} for ${created.destination}. Watch it under Sent.`;
+      $("dtg").value = dtgNow();
+      renderTape();
+      await refresh();
+    } catch (err) {
+      status.className = "status error";
+      status.textContent = `Not sent: ${err.message}`;
+    } finally {
+      $("send").disabled = false;
+    }
+  });
+
+  // ---- Traffic ----
+  function precedenceFromBody(body) {
+    const m = /^([ZOPRY])\s+\d{6}Z\b/m.exec(body ?? "");
+    return m ? BY_SIGN[m[1]] : null;
+  }
+
+  function firstLine(body) {
+    const lines = (body ?? "").split("\n").map(l => l.trim());
+    return lines.find(l => /^SUBJ:/.test(l)) ?? lines.find(l => l && !/^[ZOPRY]\s+\d{6}Z/.test(l)) ?? "(empty)";
+  }
+
+  function rowHtml(m, dir) {
+    const precName = dir === "out" ? m.precedence : precedenceFromBody(m.body);
+    const p = PREC[precName];
+    const key = `${dir}-${m.id}`;
+    const isOpen = state.open.has(key);
+    const fresh = !state.first && !state.seen[dir].has(m.id) ? " fresh" : "";
+    const badge = dir === "out" ? m.status : "Received";
+    const meta = dir === "out"
+      ? `#${m.id} to ${esc(m.destination)}, queued ${esc(when(m.createdAt))}${m.attempts ? `, ${m.attempts} attempt${m.attempts === 1 ? "" : "s"}` : ""}`
+      : `#${m.id} from ${esc(m.senderSubject)}, ${esc(when(m.receivedAt))}`;
+    const details = dir === "out"
+      ? [["Precedence", precName], ["Classification", m.classification], ["DTG", m.dtg], ["Sent", when(m.sentAt)],
+         ["Next attempt", m.status === "Pending" ? when(m.nextAttemptAt) : null], ["Last error", m.lastError], ["Acknowledgement text", m.ackText]]
+      : [["Sender certificate", m.senderSubject], ["Remote address", m.remoteAddress], ["Transport mode", m.mode],
+         ["Precedence", precName ? `${precName} (from the message text)` : null], ["SHA-256", m.bodySha256]];
+    const dl = details.filter(([, v]) => v).map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("");
+    const retry = dir === "out" && m.status === "Failed" ? `<button class="secondary" data-retry="${m.id}">Retry</button>` : "";
+    return `<li class="${fresh}" style="--c:${p ? p.color : "var(--rule)"}">
+      <button class="row" aria-expanded="${isOpen}" data-key="${key}">
+        <span class="prosign" aria-hidden="true">${p ? p.sign : "·"}</span>
+        <span class="what"><span class="first">${esc(firstLine(m.body))}</span><span class="meta">${meta}</span></span>
+        <span class="badge ${esc(badge)}">${esc(badge)}</span>
+      </button>
+      <div class="detail" ${isOpen ? "" : "hidden"}><dl>${dl}</dl><pre>${esc(m.body)}</pre>${retry}</div>
+    </li>`;
+  }
+
+  async function refresh() {
+    try {
+      const [inbound, outbound] = await Promise.all([api("/messages/inbound"), api("/messages/outbound")]);
+      $("count-in").textContent = `(${inbound.length})`;
+      $("count-out").textContent = `(${outbound.length})`;
+      const list = state.tab === "in" ? inbound : outbound;
+      const html = list.map(m => rowHtml(m, state.tab)).join("");
+      if (html !== state.lastHtml) { // redraw only on change, so refreshes keep focus and selection
+        $("log").innerHTML = html;
+        state.lastHtml = html;
+      }
+      for (const m of inbound) state.seen.in.add(m.id);
+      for (const m of outbound) state.seen.out.add(m.id);
+      state.first = false;
+      $("empty").hidden = list.length > 0;
+      $("empty").textContent = state.tab === "in"
+        ? "Nothing received yet. Send a message to this node from its peer, and it appears here."
+        : "Nothing sent yet. Write a message on the left and choose Send message.";
+    } catch (err) {
+      $("empty").hidden = false;
+      $("empty").textContent = `Could not load traffic: ${err.message}`;
+    }
+  }
+
+  $("log").addEventListener("click", async e => {
+    const retry = e.target.closest("[data-retry]");
+    if (retry) {
+      retry.disabled = true;
+      try { await api(`/messages/outbound/${retry.dataset.retry}/retry`, { method: "POST" }); }
+      catch (err) { alert(`Retry failed: ${err.message}`); }
+      await refresh();
+      return;
+    }
+    const row = e.target.closest("button.row");
+    if (!row) return;
+    const key = row.dataset.key;
+    state.open.has(key) ? state.open.delete(key) : state.open.add(key);
+    row.setAttribute("aria-expanded", state.open.has(key));
+    row.nextElementSibling.hidden = !state.open.has(key);
+  });
+
+  for (const [tab, id] of [["in", "tab-in"], ["out", "tab-out"]]) {
+    $(id).addEventListener("click", () => {
+      state.tab = tab;
+      $("tab-in").setAttribute("aria-selected", tab === "in");
+      $("tab-out").setAttribute("aria-selected", tab === "out");
+      $("log").setAttribute("aria-labelledby", id);
+      refresh();
+    });
+  }
+
+  // ---- Peers ----
+  async function checkPeers() {
+    const button = $("check-peers");
+    button.disabled = true;
+    button.textContent = "Checking…";
+    try {
+      const health = await api("/health");
+      document.querySelectorAll(".peer").forEach(el => el.remove());
+      for (const [name, s] of Object.entries(health.peers)) {
+        const el = document.createElement("span");
+        el.className = "peer";
+        el.dataset.state = s;
+        el.innerHTML = `<span class="dot" aria-hidden="true"></span>${esc(name)}: ${esc(s)}`;
+        button.before(el);
+      }
+    } catch (err) {
+      alert(`Peer check failed: ${err.message}`);
+    } finally {
+      button.disabled = false;
+      button.textContent = "Check peers";
+    }
+  }
+  $("check-peers").addEventListener("click", checkPeers);
+
+  // ---- Start ----
+  (async () => {
+    try {
+      const info = await api("/node");
+      state.node = info.node;
+      document.title = `${info.node}: MSMT message console`;
+      $("node-name").textContent = info.node;
+      $("node-mode").textContent = info.mode === "Message"
+        ? (info.rekeyLimit > 1 ? `Message mode with rekeying every ${info.rekeyLimit} messages` : "Message mode")
+        : "Session mode";
+      setupCompose(info);
+    } catch (err) {
+      $("node-mode").textContent = `Could not load node settings: ${err.message}`;
+    }
+    await refresh();
+    setInterval(() => { if ($("auto").checked && !document.hidden) refresh(); }, 2000);
+  })();
+})();
+</script>
+</body>
+</html>

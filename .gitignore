@@ -8,3 +8,4 @@ certs/
 *.db-wal
 TestResults/
 .superpowers/
+.playwright-mcp/

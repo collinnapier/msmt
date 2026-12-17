@@ -50,6 +50,7 @@ public static class GatewayApp
             app.MapOpenApi();
         }
 
+        app.MapConsoleEndpoints();
         app.MapMessageEndpoints();
         app.MapHealthEndpoints();
         return app;
