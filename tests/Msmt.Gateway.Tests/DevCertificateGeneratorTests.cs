@@ -1,0 +1,38 @@
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using Msmt.Core;
+using Msmt.Gateway.Certificates;
+
+namespace Msmt.Gateway.Tests;
+
+public class DevCertificateGeneratorTests
+{
+    [Fact]
+    public void Generate_ProducesCertsTheLibraryAccepts()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "msmt-gateway-tests", "gen-" + Guid.NewGuid().ToString("N"));
+
+        DevCertificateGenerator.Generate(dir, ["node-a"], force: false);
+
+        var credentials = MsmtCredentials.FromPemFiles(Path.Combine(dir, "node-a.pem"), Path.Combine(dir, "node-a.key"), Path.Combine(dir, "ca.pem"));
+        Assert.Equal("CN=node-a", credentials.Identity.Subject);
+        Assert.Equal(3072, credentials.Identity.GetRSAPublicKey()!.KeySize);
+        Assert.Contains(credentials.TrustedAuthorities.Cast<X509Certificate2>(), c => c.Subject == "CN=MSMT Demo CA");
+
+        var san = credentials.Identity.Extensions.OfType<X509SubjectAlternativeNameExtension>().Single();
+        Assert.Contains("localhost", san.EnumerateDnsNames());
+        Assert.Contains(System.Net.IPAddress.Loopback, san.EnumerateIPAddresses());
+    }
+
+    [Fact]
+    public void Generate_WithoutForce_KeepsExistingFiles()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "msmt-gateway-tests", "gen-" + Guid.NewGuid().ToString("N"));
+        DevCertificateGenerator.Generate(dir, ["node-a"], force: false);
+        string before = File.ReadAllText(Path.Combine(dir, "node-a.pem"));
+
+        DevCertificateGenerator.Generate(dir, ["node-a"], force: false);
+
+        Assert.Equal(before, File.ReadAllText(Path.Combine(dir, "node-a.pem")));
+    }
+}
