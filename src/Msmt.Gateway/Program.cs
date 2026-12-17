@@ -1,3 +1,4 @@
+using Msmt.Gateway;
 using Msmt.Gateway.Certificates;
 
 if (args.Length > 0 && args[0] == "generate-certs")
@@ -8,4 +9,5 @@ if (args.Length > 0 && args[0] == "generate-certs")
     return 0;
 }
 
+GatewayApp.Create(args).Run();
 return 0;
