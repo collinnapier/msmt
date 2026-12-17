@@ -63,10 +63,10 @@ public sealed class SessionModeTransport : IMsmtTransport
     public async Task<SendResult> SendAsync(string peerName, byte[] payload, MsmtSendOptions sendOptions, CancellationToken cancellationToken)
     {
         PeerOptions peerOptions = TransportSupport.Peer(options, peerName);
-        IMsmtConnection? connection = await GetConnectionAsync(peerName, peerOptions, cancellationToken);
+        (IMsmtConnection? connection, string? error) = await GetConnectionAsync(peerName, peerOptions, cancellationToken);
         if (connection is null)
         {
-            return new SendResult(SendOutcome.Failed, Error: $"Could not open an MSMT session to {peerName}.");
+            return new SendResult(SendOutcome.Failed, Error: error);
         }
 
         return await TransportSupport.AwaitResponse(() => connection.Request(payload, sendOptions, cancellationToken), cancellationToken);
@@ -83,7 +83,7 @@ public sealed class SessionModeTransport : IMsmtTransport
         return Task.FromResult<IReadOnlyDictionary<string, string>>(health);
     }
 
-    private async Task<IMsmtConnection?> GetConnectionAsync(string peerName, PeerOptions peerOptions, CancellationToken cancellationToken)
+    private async Task<(IMsmtConnection? Connection, string? Error)> GetConnectionAsync(string peerName, PeerOptions peerOptions, CancellationToken cancellationToken)
     {
         SemaphoreSlim gate = connectLocks.GetOrAdd(peerName, _ => new SemaphoreSlim(1, 1));
         await gate.WaitAsync(cancellationToken);
@@ -93,7 +93,7 @@ public sealed class SessionModeTransport : IMsmtTransport
             {
                 if (existing.Status == MsmtConnectionStatus.Connected && !NearExpiry(existing))
                 {
-                    return existing;
+                    return (existing, null);
                 }
 
                 outgoing.TryRemove(peerName, out _);
@@ -116,12 +116,22 @@ public sealed class SessionModeTransport : IMsmtTransport
             {
                 connection.Dispose();
                 logger.LogWarning("Could not open MSMT session to {Peer} at {Host}:{Port}", peerName, peerOptions.Host, peerOptions.Port);
-                return null;
+                return (null, $"Could not open an MSMT session to {peerName}.");
+            }
+
+            // TLS has verified the chain and the server name; also pin the peer's certificate subject so another
+            // certificate from the same CA cannot stand in for this peer.
+            string? subject = connection.Identity?.Subject;
+            if (!string.Equals(subject, peerOptions.ExpectedSubject, StringComparison.OrdinalIgnoreCase))
+            {
+                connection.Dispose();
+                logger.LogError("MSMT peer {Peer} presented identity {Subject}, expected {Expected}; not sending", peerName, subject ?? "(none)", peerOptions.ExpectedSubject);
+                return (null, $"Peer {peerName} presented identity {subject ?? "(none)"}, expected {peerOptions.ExpectedSubject}.");
             }
 
             outgoing[peerName] = connection;
             logger.LogInformation("Opened MSMT session to {Peer}, expires {Expiration:o}", peerName, connection.Expiration);
-            return connection;
+            return (connection, null);
         }
         finally
         {

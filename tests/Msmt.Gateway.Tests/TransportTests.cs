@@ -117,6 +117,24 @@ public sealed class TransportTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Session_PeerPresentingUnexpectedIdentity_IsNotSentTo()
+    {
+        Pair pair = Start(TransportMode.Session, 1, tweak: o =>
+        {
+            if (o.NodeName == "node-a")
+            {
+                o.Peers["node-b"].ExpectedSubject = "CN=someone-else";
+            }
+        });
+
+        SendResult result = await Send(pair.A, "node-b", "SECRET");
+
+        Assert.Equal(SendOutcome.Failed, result.Outcome);
+        Assert.Contains("CN=node-b", result.Error);
+        Assert.Empty(pair.ReceivedByB);
+    }
+
+    [Fact]
     public async Task Send_UnknownPeer_Throws()
     {
         Pair pair = Start(TransportMode.Message, 1, startB: false);
