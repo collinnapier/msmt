@@ -23,6 +23,7 @@ public sealed class GatewayDbContext(DbContextOptions<GatewayDbContext> options)
             e.HasIndex(m => new { m.Status, m.NextAttemptAt });
             e.Property(m => m.Destination).IsRequired();
             e.Property(m => m.Body).IsRequired();
+            e.Property(m => m.Precedence).HasConversion<int>(); // numeric so the outbox can order by it
         });
 
         modelBuilder.Entity<InboundMessage>(e =>
