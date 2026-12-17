@@ -3,30 +3,28 @@ using Msmt.Gateway.Configuration;
 
 namespace Msmt.Gateway.Outbox;
 
-/// <summary>Background loop driving <see cref="OutboxProcessor"/>.</summary>
+/// <summary>Background loop driving <see cref="OutboxProcessor"/>: fills free send slots, otherwise waits a poll interval.</summary>
 public sealed class OutboxSender(OutboxProcessor processor, IOptions<GatewayOptions> options, TimeProvider time, ILogger<OutboxSender> logger) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        await processor.ResetInFlightAsync(stoppingToken);
-
         while (!stoppingToken.IsCancellationRequested)
         {
-            int processed = 0;
+            int started = 0;
             try
             {
-                processed = await processor.ProcessDueAsync(stoppingToken);
+                started = await processor.StartDueAsync(stoppingToken);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
-                return;
+                break;
             }
             catch (Exception ex)
             {
                 logger.LogError(ex, "Outbox cycle failed");
             }
 
-            if (processed == 0)
+            if (started == 0)
             {
                 try
                 {
@@ -34,9 +32,11 @@ public sealed class OutboxSender(OutboxProcessor processor, IOptions<GatewayOpti
                 }
                 catch (OperationCanceledException)
                 {
-                    return;
+                    break;
                 }
             }
         }
+
+        await processor.WhenIdleAsync();
     }
 }

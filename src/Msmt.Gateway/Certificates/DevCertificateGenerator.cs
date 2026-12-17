@@ -49,7 +49,7 @@ public static class DevCertificateGenerator
 
         X509Certificate2 authority = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-5), DateTimeOffset.UtcNow.AddYears(5));
         File.WriteAllText(certPath, authority.ExportCertificatePem());
-        File.WriteAllText(keyPath, key.ExportPkcs8PrivateKeyPem());
+        WritePrivateKey(keyPath, key.ExportPkcs8PrivateKeyPem());
         return authority;
     }
 
@@ -75,6 +75,26 @@ public static class DevCertificateGenerator
         using X509Certificate2 leaf = request.Create(authority, DateTimeOffset.UtcNow.AddMinutes(-5), notAfter < authority.NotAfter ? notAfter : authority.NotAfter, serial);
 
         File.WriteAllText(certPath, leaf.ExportCertificatePem());
-        File.WriteAllText(keyPath, key.ExportPkcs8PrivateKeyPem());
+        WritePrivateKey(keyPath, key.ExportPkcs8PrivateKeyPem());
+    }
+
+    /// <summary>Writes a private key readable by the owner only (mode 0600 on Unix; on Windows the directory's ACL applies).</summary>
+    private static void WritePrivateKey(string path, string pem)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            File.WriteAllText(path, pem);
+            return;
+        }
+
+        File.Delete(path); // the create mode only applies to a newly created file
+        using FileStream stream = new(path, new FileStreamOptions
+        {
+            Mode = FileMode.CreateNew,
+            Access = FileAccess.Write,
+            UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite,
+        });
+        using StreamWriter writer = new(stream);
+        writer.Write(pem);
     }
 }

@@ -25,6 +25,21 @@ public class DevCertificateGeneratorTests
     }
 
     [Fact]
+    public void Generate_PrivateKeysAreOwnerOnly()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return; // Unix file modes only; on Windows the files inherit the directory's ACL.
+        }
+
+        string dir = Path.Combine(Path.GetTempPath(), "msmt-gateway-tests", "gen-" + Guid.NewGuid().ToString("N"));
+        DevCertificateGenerator.Generate(dir, ["node-a"], force: false);
+
+        Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(Path.Combine(dir, "node-a.key")));
+        Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(Path.Combine(dir, "ca.key")));
+    }
+
+    [Fact]
     public void Generate_WithoutForce_KeepsExistingFiles()
     {
         string dir = Path.Combine(Path.GetTempPath(), "msmt-gateway-tests", "gen-" + Guid.NewGuid().ToString("N"));

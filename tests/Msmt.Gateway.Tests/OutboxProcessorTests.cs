@@ -24,11 +24,11 @@ public class OutboxProcessorTests
     private OutboxProcessor Processor() =>
         new(db.Factory, transport.Object, Options.Create(options), time, NullLogger<OutboxProcessor>.Instance);
 
-    private int Queue(Precedence precedence = Precedence.Flash, string body = "MSG", TimeSpan? age = null)
+    private int Queue(Precedence precedence = Precedence.Flash, string body = "MSG", TimeSpan? age = null, string destination = "node-b")
     {
         using GatewayDbContext ctx = db.Open();
         DateTimeOffset created = time.GetUtcNow() - (age ?? TimeSpan.Zero);
-        OutboundMessage row = new() { Destination = "node-b", Precedence = precedence, Body = body, Status = OutboundStatus.Pending, CreatedAt = created, NextAttemptAt = created };
+        OutboundMessage row = new() { Destination = destination, Precedence = precedence, Body = body, Status = OutboundStatus.Pending, CreatedAt = created, NextAttemptAt = created };
         ctx.OutboundMessages.Add(row);
         ctx.SaveChanges();
         return row.Id;
@@ -131,9 +131,9 @@ public class OutboxProcessorTests
     [Fact]
     public async Task ProcessDue_RespectsPrecedenceAndBatchSize()
     {
-        int routine = Queue(Precedence.Routine, "R", age: TimeSpan.FromMinutes(10));
+        int routine = Queue(Precedence.Routine, "R", age: TimeSpan.FromMinutes(10), destination: "node-c");
         int flash = Queue(Precedence.Flash, "F");
-        int immediate = Queue(Precedence.Immediate, "I");
+        int immediate = Queue(Precedence.Immediate, "I", destination: "node-d");
         TransportReturns(new SendResult(SendOutcome.Accepted));
 
         Assert.Equal(2, await Processor().ProcessDueAsync(default));
@@ -141,6 +141,76 @@ public class OutboxProcessorTests
         Assert.Equal(OutboundStatus.Sent, Row(flash).Status);
         Assert.Equal(OutboundStatus.Sent, Row(immediate).Status);
         Assert.Equal(OutboundStatus.Pending, Row(routine).Status);
+    }
+
+    private void TransportFor(string destination, Task<SendResult> result) =>
+        transport.Setup(t => t.SendAsync(destination, It.IsAny<byte[]>(), It.IsAny<MsmtSendOptions>(), It.IsAny<CancellationToken>())).Returns(result);
+
+    private async Task WaitUntil(Func<bool> condition)
+    {
+        DateTime deadline = DateTime.UtcNow.AddSeconds(5);
+        while (!condition())
+        {
+            Assert.True(DateTime.UtcNow < deadline, "condition not met within 5 s");
+            await Task.Delay(20);
+        }
+    }
+
+    [Fact]
+    public async Task SlowPeer_DoesNotBlockOtherDestinations()
+    {
+        TaskCompletionSource<SendResult> hung = new();
+        TransportFor("node-c", hung.Task);
+        TransportFor("node-b", Task.FromResult(new SendResult(SendOutcome.Accepted)));
+        int slow = Queue(Precedence.Routine, "SLOW", destination: "node-c");
+        OutboxProcessor processor = Processor();
+
+        Assert.Equal(1, await processor.StartDueAsync(default));
+        int flash = Queue(Precedence.Flash, "FLASH", destination: "node-b");
+        Assert.Equal(1, await processor.StartDueAsync(default));
+
+        await WaitUntil(() => Row(flash).Status == OutboundStatus.Sent);
+        Assert.Equal(OutboundStatus.Sending, Row(slow).Status);
+
+        hung.SetResult(new SendResult(SendOutcome.Accepted));
+        await processor.WhenIdleAsync();
+        Assert.Equal(OutboundStatus.Sent, Row(slow).Status);
+    }
+
+    [Fact]
+    public async Task OnlyOneSendPerDestinationAtATime()
+    {
+        TaskCompletionSource<SendResult> hung = new();
+        TransportFor("node-c", hung.Task);
+        TransportFor("node-b", Task.FromResult(new SendResult(SendOutcome.Accepted)));
+        Queue(Precedence.Flash, "C1", destination: "node-c");
+        Queue(Precedence.Flash, "C2", destination: "node-c");
+        Queue(Precedence.Routine, "B1", destination: "node-b");
+        OutboxProcessor processor = Processor();
+
+        Assert.Equal(2, await processor.StartDueAsync(default));
+        Assert.Equal(0, await processor.StartDueAsync(default)); // node-c busy; node-b may still hold its slot or be done
+
+        transport.Verify(t => t.SendAsync("node-c", It.IsAny<byte[]>(), It.IsAny<MsmtSendOptions>(), It.IsAny<CancellationToken>()), Times.Once);
+        hung.SetResult(new SendResult(SendOutcome.Accepted));
+        await processor.WhenIdleAsync();
+        Assert.Equal(1, await processor.ProcessDueAsync(default)); // C2 once node-c is free
+    }
+
+    [Fact]
+    public async Task OrphanedSendingRow_IsResentWithoutRestart()
+    {
+        int id = Queue();
+        using (GatewayDbContext ctx = db.Open())
+        {
+            ctx.OutboundMessages.Single(m => m.Id == id).Status = OutboundStatus.Sending;
+            ctx.SaveChanges();
+        }
+
+        TransportReturns(new SendResult(SendOutcome.Accepted));
+
+        Assert.Equal(1, await Processor().ProcessDueAsync(default));
+        Assert.Equal(OutboundStatus.Sent, Row(id).Status);
     }
 
     [Fact]
