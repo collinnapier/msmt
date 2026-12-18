@@ -1,0 +1,23 @@
+# OpenSSL configuration for the MSMT container: only the validated FIPS provider (and the base provider,
+# which supplies encoders/decoders and holds no cryptographic algorithms) is loaded, and every algorithm
+# fetch defaults to fips=yes. The default provider is not activated, so non-approved algorithms
+# (e.g. ChaCha20-Poly1305, X25519, MD5) are unavailable to everything in the process, including .NET.
+config_diagnostics = 1
+openssl_conf = openssl_init
+
+# Generated at image build by the validated module's own `openssl fipsinstall -self_test_onload`.
+.include /etc/ssl/fipsmodule.cnf
+
+[openssl_init]
+providers = provider_sect
+alg_section = algorithm_sect
+
+[provider_sect]
+fips = fips_sect
+base = base_sect
+
+[base_sect]
+activate = 1
+
+[algorithm_sect]
+default_properties = fips=yes

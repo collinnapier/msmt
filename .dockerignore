@@ -1,0 +1,15 @@
+**/bin/
+**/obj/
+**/TestResults/
+.git/
+.vs/
+.vscode/
+.superpowers/
+.playwright-mcp/
+certs/
+**/*.db
+**/*.db-shm
+**/*.db-wal
+**/*.user
+Dockerfile
+.dockerignore
