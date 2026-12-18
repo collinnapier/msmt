@@ -11,15 +11,29 @@ x-node: &node
   restart: unless-stopped
 
 services:
-  # One-shot: demo CA, node certificates (SAN = node name) and CRL into the shared volume.
+  # One-shot: demo CA, node certificates (SAN = node name) and CRL. The CA and its key stay in the `pki`
+  # volume, which no node mounts; each node gets only its own certificate and key, the CA certificate and the CRL.
   certs:
     build:
       context: .
       target: runtime
     image: msmt-gateway
-    entrypoint: ["dotnet", "Msmt.Gateway.dll", "generate-certs", "/certs"]
+    user: root
+    entrypoint:
+      - sh
+      - -c
+      - |
+        set -e
+        dotnet Msmt.Gateway.dll generate-certs /pki
+        for node in node-a node-b; do
+          cp /pki/$$node.pem /pki/$$node.key /pki/ca.pem /pki/ca.crl.pem /out/$$node/
+          chown -R "$$APP_UID" /out/$$node
+          chmod 600 /out/$$node/$$node.key
+        done
     volumes:
-      - certs:/certs
+      - pki:/pki
+      - node-a-certs:/out/node-a
+      - node-b-certs:/out/node-b
 
   node-a:
     <<: *node
@@ -36,9 +50,9 @@ services:
       Gateway__Peers__node-b__ServerName: node-b
       Gateway__Peers__node-b__ExpectedSubject: CN=node-b
     ports:
-      - "6001:8080"
+      - "127.0.0.1:6001:8080" # the HTTP API has no authentication: reachable from this machine only
     volumes:
-      - certs:/certs:ro
+      - node-a-certs:/certs:ro
       - node-a-data:/data
 
   node-b:
@@ -56,12 +70,14 @@ services:
       Gateway__Peers__node-a__ServerName: node-a
       Gateway__Peers__node-a__ExpectedSubject: CN=node-a
     ports:
-      - "6002:8080"
+      - "127.0.0.1:6002:8080"
     volumes:
-      - certs:/certs:ro
+      - node-b-certs:/certs:ro
       - node-b-data:/data
 
 volumes:
-  certs:
+  pki:
+  node-a-certs:
+  node-b-certs:
   node-a-data:
   node-b-data:

@@ -100,16 +100,14 @@ internal sealed class MsmtTlsChannel(Socket socket, TimeSpan? stallTimeout) : IM
     public async Task ConnectAsClient(MsmtTlsClient client, CancellationToken cancellation)
     {
         Open(client.Credentials, isServer: false, requireFqdn: false, client.Target.ServerName);
-        await Handshake(cancellation);
-        client.ServerIdentity = PeerIdentity();
+        client.ServerIdentity = await Handshake(cancellation);
     }
 
     /// <inheritdoc />
     public async Task AcceptAsServer(MsmtTlsServer server, CancellationToken cancellation)
     {
         Open(server.Credentials, isServer: true, server.RequireFullyQualifiedHostname, serverName: null);
-        await Handshake(cancellation);
-        server.ClientIdentity = PeerIdentity();
+        server.ClientIdentity = await Handshake(cancellation);
     }
 
     /// <inheritdoc />
@@ -278,6 +276,11 @@ internal sealed class MsmtTlsChannel(Socket socket, TimeSpan? stallTimeout) : IM
     {
         try
         {
+            if (!isServer && string.IsNullOrWhiteSpace(serverName))
+            {
+                throw new ArgumentException("A server name is required: it is sent as SNI and the server's certificate is checked against it.", nameof(serverName));
+            }
+
             tls = new MsmtTlsConnection(MsmtTlsContext.For(credentials, isServer, requireFqdn), serverName);
         }
         catch (Exception exception)
@@ -293,7 +296,7 @@ internal sealed class MsmtTlsChannel(Socket socket, TimeSpan? stallTimeout) : IM
         return MsmtIdentity.FromCertificate(certificate);
     }
 
-    private async Task Handshake(CancellationToken cancellation)
+    private async Task<MsmtIdentity> Handshake(CancellationToken cancellation)
     {
         byte[] buffer = new byte[chunkSize + 512];
 
@@ -359,11 +362,23 @@ internal sealed class MsmtTlsChannel(Socket socket, TimeSpan? stallTimeout) : IM
             throw;
         }
 
+        // Read the peer's identity before the loops start: after that the engine is only touched under the
+        // lock by the loops themselves.
+        MsmtIdentity peer;
         List<byte[]> early;
-        lock (protocolLock)
+        try
         {
-            early = tls!.ReadAvailable();
-            Enqueue(tls.TakeOutput(), releasesCredit: false);
+            lock (protocolLock)
+            {
+                peer = PeerIdentity();
+                early = tls!.ReadAvailable();
+                Enqueue(tls.TakeOutput(), releasesCredit: false);
+            }
+        }
+        catch (Exception exception)
+        {
+            Abort(exception);
+            throw;
         }
 
         foreach (byte[] data in early)
@@ -374,6 +389,7 @@ internal sealed class MsmtTlsChannel(Socket socket, TimeSpan? stallTimeout) : IM
         readLoop = Task.Run(ReadLoop);
         writeLoop = Task.Run(WriteLoop);
         _ = Task.WhenAll(readLoop, writeLoop).ContinueWith(_ => completionSource.TrySetResult(), TaskScheduler.Default);
+        return peer;
     }
 
     private async Task ReadLoop()
@@ -502,7 +518,8 @@ internal sealed class MsmtTlsChannel(Socket socket, TimeSpan? stallTimeout) : IM
         }
     }
 
-    private IOException ClosedException() => new("The TLS connection is closed.", fault);
+    private IOException ClosedException() =>
+        new(fault is null ? "The TLS connection is closed." : $"The TLS connection is closed: {fault.Message}", fault);
 
     private readonly record struct OutputChunk(byte[] Data, bool ReleasesCredit);
 }

@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using Msmt.Core;
@@ -50,6 +52,19 @@ public class DevCertificateGeneratorTests
         Assert.Contains("node-a", nodeA.Extensions.OfType<X509SubjectAlternativeNameExtension>().Single().EnumerateDnsNames());
         CertificateRevocationListBuilder crl = CertificateRevocationListBuilder.LoadPem(File.ReadAllText(Path.Combine(dir, "ca.crl.pem")), out _);
         Assert.False(crl.RemoveEntry(nodeA.SerialNumberBytes.Span));
+    }
+
+    [Fact]
+    public void Generate_CrlLastsAYear()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "msmt-gateway-tests", "gen-" + Guid.NewGuid().ToString("N"));
+
+        DevCertificateGenerator.Generate(dir, ["node-a"], force: false);
+
+        // CRLs are loaded at startup, so a short-lived demo CRL would break a long-running demo.
+        using Process openssl = Process.Start(new ProcessStartInfo("openssl", ["crl", "-in", Path.Combine(dir, "ca.crl.pem"), "-noout", "-nextupdate", "-dateopt", "iso_8601"]) { RedirectStandardOutput = true })!;
+        string nextUpdate = openssl.StandardOutput.ReadToEnd().Trim().Split('=')[1];
+        Assert.True(DateTimeOffset.Parse(nextUpdate, CultureInfo.InvariantCulture) > DateTimeOffset.UtcNow.AddDays(360), nextUpdate);
     }
 
     [Fact]

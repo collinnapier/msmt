@@ -366,7 +366,15 @@ int msmt_conn_read(msmt_conn *conn, uint8_t *buf, size_t len, size_t *read)
     begin(conn);
     *read = 0;
     int ret = SSL_read_ex(conn->ssl, buf, len, read);
-    return ret == 1 ? MSMT_OK : status(conn, ret);
+    if (ret == 1) return MSMT_OK;
+    int result = status(conn, ret);
+    /* OpenSSL answers a peer's KeyUpdate request only with our next write; answer it now instead. */
+    if (result == MSMT_WANT_READ && SSL_get_key_update_type(conn->ssl) != SSL_KEY_UPDATE_NONE) {
+        if (!SSL_key_update(conn->ssl, SSL_KEY_UPDATE_NOT_REQUESTED)) return fail(conn);
+        ret = SSL_do_handshake(conn->ssl);
+        if (ret != 1 && status(conn, ret) == MSMT_ERROR) return MSMT_ERROR;
+    }
+    return result;
 }
 
 int msmt_conn_key_update(msmt_conn *conn)

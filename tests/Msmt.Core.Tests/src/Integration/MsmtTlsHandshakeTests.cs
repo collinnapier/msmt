@@ -96,13 +96,15 @@ public sealed class MsmtTlsHandshakeTests
     }
 
     [Fact]
-    public async Task Handshake_NoSni_FailsOnServer()
+    public async Task Handshake_EmptyServerName_IsRejectedBeforeConnecting()
     {
         (X509Certificate2 server, X509Certificate2 client, X509Certificate2Collection trusted) = TestMsmtCertificates.Create();
 
+        // Without a server name there would be no SNI and no host-name check of the server's certificate.
+        // (The server's own rejection of a ClientHello without SNI is covered by the native tests.)
         using Outcome outcome = await Handshake(Credentials(server, trusted), Credentials(client, trusted), "");
 
-        Assert.Contains("no server_name", outcome.ServerError?.Message);
+        Assert.IsType<ArgumentException>(outcome.ClientError);
     }
 
     [Fact]
@@ -191,18 +193,25 @@ public sealed class MsmtTlsHandshakeTests
         using Outcome outcome = await Handshake(Credentials(server, trusted), Credentials(client, trusted), "127.0.0.1");
         outcome.AssertSucceeded();
 
-        Task<byte[]> reading = ReadExactly(outcome.Server, 5);
-        for (int message = 0; message < 5; message++)
+        await outcome.Client.Write(new byte[] { 0 }, CancellationToken.None);
+        Assert.Equal(new byte[] { 0 }, await ReadExactly(outcome.Server, 1).WaitAsync(WaitLimit));
+
+        for (int message = 1; message <= 4; message++)
         {
-            if (message > 0)
+            outcome.Client.Rekey();
+            await outcome.Client.Write(new[] { (byte)message }, CancellationToken.None);
+            Assert.Equal(new[] { (byte)message }, await ReadExactly(outcome.Server, 1).WaitAsync(WaitLimit));
+
+            // The server answers the requested update while it is only reading, not with its next write.
+            DateTime deadline = DateTime.UtcNow + WaitLimit;
+            while (outcome.Client.KeyUpdatesReceived < message && DateTime.UtcNow < deadline)
             {
-                outcome.Client.Rekey();
+                await Task.Delay(20);
             }
 
-            await outcome.Client.Write(new[] { (byte)message }, CancellationToken.None);
+            Assert.Equal(message, outcome.Client.KeyUpdatesReceived);
         }
 
-        Assert.Equal(new byte[] { 0, 1, 2, 3, 4 }, await reading.WaitAsync(WaitLimit));
         Assert.Equal(4, outcome.Server.KeyUpdatesReceived);
 
         await outcome.Server.Write("back"u8.ToArray(), CancellationToken.None);

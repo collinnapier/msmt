@@ -14,7 +14,7 @@ public static class DevCertificateGenerator
 
     /// <summary>
     /// Writes <c>ca.pem</c>/<c>ca.key</c>, <c>&lt;node&gt;.pem</c>/<c>&lt;node&gt;.key</c> and a fresh CRL
-    /// <c>ca.crl.pem</c> (valid 30 days) into <paramref name="directory"/>. Existing certificates are kept
+    /// <c>ca.crl.pem</c> (valid one year; CRLs are read at startup) into <paramref name="directory"/>. Existing certificates are kept
     /// unless <paramref name="force"/> is set or the CA itself had to be created.
     /// </summary>
     /// <param name="revoke">Node names whose certificates the CRL lists as revoked.</param>
@@ -52,7 +52,7 @@ public static class DevCertificateGenerator
         }
 
         DateTimeOffset now = DateTimeOffset.UtcNow;
-        byte[] crl = builder.Build(authority, now.ToUnixTimeSeconds(), now.AddDays(30), HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1, now.AddMinutes(-5));
+        byte[] crl = builder.Build(authority, now.ToUnixTimeSeconds(), now.AddDays(365), HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1, now.AddMinutes(-5));
         File.WriteAllText(Path.Combine(directory, "ca.crl.pem"), PemEncoding.WriteString("X509 CRL", crl) + "\n");
     }
 
