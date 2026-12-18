@@ -1,8 +1,8 @@
 # TLS layer
 
 `native/msmttls` (C, OpenSSL 3) → `MsmtTlsNative` (P/Invoke) → `MsmtTlsContext` / `MsmtTlsConnection` →
-`MsmtTlsChannel`. `MsmtTlsClient` / `MsmtTlsServer` carry one connection's settings in and the verified peer
-identity out.
+`MsmtTlsChannel`, whose `ConnectAsClient` / `AcceptAsServer` take the credentials and return the peer's
+verified identity.
 
 ## libmsmttls
 

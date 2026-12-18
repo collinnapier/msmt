@@ -32,7 +32,8 @@ msmt_ctx *msmt_ctx_new(int is_server, const char *cert_pem, const char *key_pem,
                        const char *crl_pem, int require_fqdn, char *err, size_t err_len);
 void msmt_ctx_free(msmt_ctx *ctx);
 
-/* server_name: the client's SNI and expected certificate name; NULL or "" sends no SNI. Ignored for servers. */
+/* server_name: the client's SNI and expected certificate name. MSMT always passes one; NULL (used by the
+ * native tests to check the server side) sends no SNI and skips host-name verification. Ignored for servers. */
 msmt_conn *msmt_conn_new(msmt_ctx *ctx, const char *server_name);
 void msmt_conn_free(msmt_conn *conn);
 
@@ -46,7 +47,8 @@ int msmt_conn_read(msmt_conn *conn, uint8_t *buf, size_t len, size_t *read);
 int msmt_conn_key_update(msmt_conn *conn);
 int msmt_conn_shutdown(msmt_conn *conn);
 
-/* Copies the peer's DER certificate into buf; returns its length, or -1 if none or buf is too small. */
+/* Copies the peer's DER certificate into buf and returns its length (with buf NULL: just the length);
+ * -1 if there is none or buf is too small. */
 int msmt_conn_peer_cert_der(msmt_conn *conn, uint8_t *buf, size_t len);
 const char *msmt_conn_cipher_name(msmt_conn *conn);
 int msmt_conn_key_updates_received(msmt_conn *conn);

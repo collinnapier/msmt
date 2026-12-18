@@ -13,8 +13,8 @@ public sealed class MsmtTlsHandshakeTests
         using Outcome outcome = await Handshake(Credentials(server, trusted), Credentials(client, trusted), "127.0.0.1");
 
         outcome.AssertSucceeded();
-        Assert.Equal("CN=msmt-server", outcome.ClientTls.ServerIdentity!.Subject);
-        Assert.Equal("CN=msmt-client", outcome.ServerTls.ClientIdentity!.Subject);
+        Assert.Equal("CN=msmt-server", outcome.ServerIdentity!.Subject);
+        Assert.Equal("CN=msmt-client", outcome.ClientIdentity!.Subject);
     }
 
     [Fact]
@@ -60,7 +60,7 @@ public sealed class MsmtTlsHandshakeTests
         using Outcome outcome = await Handshake(Credentials(server, [.. rootOnly, intermediate]), Credentials(leaf, serverAuthorities), "127.0.0.1");
 
         outcome.AssertSucceeded();
-        Assert.Equal("CN=msmt-leaf-via-intermediate", outcome.ServerTls.ClientIdentity!.Subject);
+        Assert.Equal("CN=msmt-leaf-via-intermediate", outcome.ClientIdentity!.Subject);
     }
 
     [Fact]
@@ -194,13 +194,13 @@ public sealed class MsmtTlsHandshakeTests
         outcome.AssertSucceeded();
 
         await outcome.Client.Write(new byte[] { 0 }, CancellationToken.None);
-        Assert.Equal(new byte[] { 0 }, await ReadExactly(outcome.Server, 1).WaitAsync(WaitLimit));
+        Assert.Equal(new byte[] { 0 }, await TestTls.ReadExactly(outcome.Server, 1).WaitAsync(WaitLimit));
 
         for (int message = 1; message <= 4; message++)
         {
             outcome.Client.Rekey();
             await outcome.Client.Write(new[] { (byte)message }, CancellationToken.None);
-            Assert.Equal(new[] { (byte)message }, await ReadExactly(outcome.Server, 1).WaitAsync(WaitLimit));
+            Assert.Equal(new[] { (byte)message }, await TestTls.ReadExactly(outcome.Server, 1).WaitAsync(WaitLimit));
 
             // The server answers the requested update while it is only reading, not with its next write.
             DateTime deadline = DateTime.UtcNow + WaitLimit;
@@ -215,7 +215,7 @@ public sealed class MsmtTlsHandshakeTests
         Assert.Equal(4, outcome.Server.KeyUpdatesReceived);
 
         await outcome.Server.Write("back"u8.ToArray(), CancellationToken.None);
-        Assert.Equal("back"u8.ToArray(), await ReadExactly(outcome.Client, 4).WaitAsync(WaitLimit));
+        Assert.Equal("back"u8.ToArray(), await TestTls.ReadExactly(outcome.Client, 4).WaitAsync(WaitLimit));
     }
 
     private static MsmtCredentials Credentials(X509Certificate2 identity, X509Certificate2Collection trusted, params byte[][] crls) =>
@@ -223,50 +223,32 @@ public sealed class MsmtTlsHandshakeTests
 
     private static async Task<Outcome> Handshake(MsmtCredentials server, MsmtCredentials client, string serverName, bool requireFqdn = false)
     {
-        using TcpListener listener = new(IPAddress.Loopback, 0);
-        listener.Start();
-        int port = ((IPEndPoint)listener.LocalEndpoint).Port;
-        Task<Socket> accepting = listener.AcceptSocketAsync();
-        Socket clientSocket = new(SocketType.Stream, ProtocolType.Tcp);
-        await clientSocket.ConnectAsync(IPAddress.Loopback, port);
-
-        MsmtTlsChannel serverChannel = new(await accepting, null);
+        (Socket clientSocket, Socket serverSocket) = await TestTls.ConnectSockets();
         MsmtTlsChannel clientChannel = new(clientSocket, null);
-        MsmtTlsServer serverTls = new(server, requireFqdn);
-        MsmtTlsClient clientTls = new(client, new MsmtNameTarget { Host = "127.0.0.1", Port = port, ServerName = serverName });
+        MsmtTlsChannel serverChannel = new(serverSocket, null);
 
-        Task serverHandshake = serverChannel.AcceptAsServer(serverTls, CancellationToken.None);
-        Task clientHandshake = clientChannel.ConnectAsClient(clientTls, CancellationToken.None);
-        return new Outcome(clientChannel, serverChannel, clientTls, serverTls, await Failure(clientHandshake), await Failure(serverHandshake));
+        Task<MsmtIdentity> serverHandshake = serverChannel.AcceptAsServer(server, requireFqdn, CancellationToken.None);
+        Task<MsmtIdentity> clientHandshake = clientChannel.ConnectAsClient(client, serverName, CancellationToken.None);
+        (MsmtIdentity? serverIdentity, Exception? clientError) = await Settle(clientHandshake);
+        (MsmtIdentity? clientIdentity, Exception? serverError) = await Settle(serverHandshake);
+        return new Outcome(clientChannel, serverChannel, serverIdentity, clientIdentity, clientError, serverError);
     }
 
-    private static async Task<Exception?> Failure(Task handshake)
+    private static async Task<(MsmtIdentity? Identity, Exception? Error)> Settle(Task<MsmtIdentity> handshake)
     {
         try
         {
-            await handshake.WaitAsync(WaitLimit);
-            return null;
+            return (await handshake.WaitAsync(WaitLimit), null);
         }
         catch (Exception exception) when (exception is not TimeoutException)
         {
-            return exception;
+            return (null, exception);
         }
     }
 
-    private static async Task<byte[]> ReadExactly(MsmtTlsChannel channel, int count)
-    {
-        byte[] buffer = new byte[count];
-        for (int read = 0; read < count;)
-        {
-            int chunk = await channel.Read(buffer.AsMemory(read), CancellationToken.None);
-            Assert.NotEqual(0, chunk);
-            read += chunk;
-        }
-
-        return buffer;
-    }
-
-    private sealed record Outcome(MsmtTlsChannel Client, MsmtTlsChannel Server, MsmtTlsClient ClientTls, MsmtTlsServer ServerTls, Exception? ClientError, Exception? ServerError) : IDisposable
+    /// <param name="ServerIdentity">The server's identity as verified by the client.</param>
+    /// <param name="ClientIdentity">The client's identity as verified by the server.</param>
+    private sealed record Outcome(MsmtTlsChannel Client, MsmtTlsChannel Server, MsmtIdentity? ServerIdentity, MsmtIdentity? ClientIdentity, Exception? ClientError, Exception? ServerError) : IDisposable
     {
         public bool Succeeded => ClientError is null && ServerError is null;
 

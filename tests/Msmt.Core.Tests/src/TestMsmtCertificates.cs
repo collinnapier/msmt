@@ -7,16 +7,8 @@ internal static class TestMsmtCertificates
     /// <returns>The generated server certificate, client certificate, and trusted authority collection.</returns>
     public static (X509Certificate2 Server, X509Certificate2 Client, X509Certificate2Collection TrustedAuthorities) Create()
     {
-        (X509Certificate2 authority, RSA authorityKey) = CreateAuthority();
-        using (authorityKey)
-        {
-            // Both certificates carry the loopback SAN: MSMT is peer-to-peer, so either identity may act as
-            // the TLS server (whose hostname is validated) depending on which side receives the connection.
-            X509Certificate2 server = CreateLeaf(authority, authorityKey, "CN=msmt-server", DateTimeOffset.UtcNow.AddMinutes(-5), DateTimeOffset.UtcNow.AddDays(1), serverName: "127.0.0.1");
-            X509Certificate2 client = CreateLeaf(authority, authorityKey, "CN=msmt-client", DateTimeOffset.UtcNow.AddMinutes(-5), DateTimeOffset.UtcNow.AddDays(1), serverName: "127.0.0.1");
-
-            return (server, client, [authority]);
-        }
+        (_, X509Certificate2 server, X509Certificate2 client, X509Certificate2Collection trustedAuthorities) = CreateWithAuthority();
+        return (server, client, trustedAuthorities);
     }
 
     /// <summary>Creates a server certificate that has already expired, plus the CA collection that trusts it.</summary>
@@ -78,6 +70,8 @@ internal static class TestMsmtCertificates
         (X509Certificate2 authority, RSA authorityKey) = CreateAuthority();
         using (authorityKey)
         {
+            // Both certificates carry the loopback SAN: MSMT is peer-to-peer, so either identity may act as
+            // the TLS server (whose hostname is validated) depending on which side receives the connection.
             X509Certificate2 server = CreateLeaf(authority, authorityKey, "CN=msmt-server", DateTimeOffset.UtcNow.AddMinutes(-5), DateTimeOffset.UtcNow.AddDays(1), serverName: "127.0.0.1");
             X509Certificate2 client = CreateLeaf(authority, authorityKey, "CN=msmt-client", DateTimeOffset.UtcNow.AddMinutes(-5), DateTimeOffset.UtcNow.AddDays(1), serverName: "127.0.0.1");
             return (authority, server, client, [authority]); // CreateSelfSigned keeps the key, so it can sign CRLs

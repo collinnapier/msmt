@@ -44,14 +44,14 @@ public static class DevCertificateGenerator
 
     private static void WriteCrl(X509Certificate2 authority, string directory, IEnumerable<string> revokedNodes)
     {
+        DateTimeOffset now = DateTimeOffset.UtcNow;
         CertificateRevocationListBuilder builder = new();
         foreach (string node in revokedNodes)
         {
             using X509Certificate2 certificate = X509CertificateLoader.LoadCertificateFromFile(Path.Combine(directory, node + ".pem"));
-            builder.AddEntry(certificate, DateTimeOffset.UtcNow, X509RevocationReason.KeyCompromise);
+            builder.AddEntry(certificate, now, X509RevocationReason.KeyCompromise);
         }
 
-        DateTimeOffset now = DateTimeOffset.UtcNow;
         byte[] crl = builder.Build(authority, now.ToUnixTimeSeconds(), now.AddDays(365), HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1, now.AddMinutes(-5));
         File.WriteAllText(Path.Combine(directory, "ca.crl.pem"), PemEncoding.WriteString("X509 CRL", crl) + "\n");
     }

@@ -1,4 +1,4 @@
-namespace Msmt.Gateway.Tests;
+namespace Msmt.Tests;
 
 /// <summary>
 /// Which OpenSSL mode this test run is in. The container's test stage runs the suite twice and says which

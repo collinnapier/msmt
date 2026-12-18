@@ -12,7 +12,7 @@ public class DevCertificateGeneratorTests
     [Fact]
     public void Generate_ProducesCertsTheLibraryAccepts()
     {
-        string dir = Path.Combine(Path.GetTempPath(), "msmt-gateway-tests", "gen-" + Guid.NewGuid().ToString("N"));
+        string dir = Directory.CreateTempSubdirectory("msmt-gen-").FullName;
 
         DevCertificateGenerator.Generate(dir, ["node-a"], force: false);
 
@@ -34,7 +34,7 @@ public class DevCertificateGeneratorTests
             return; // Unix file modes only; on Windows the files inherit the directory's ACL.
         }
 
-        string dir = Path.Combine(Path.GetTempPath(), "msmt-gateway-tests", "gen-" + Guid.NewGuid().ToString("N"));
+        string dir = Directory.CreateTempSubdirectory("msmt-gen-").FullName;
         DevCertificateGenerator.Generate(dir, ["node-a"], force: false);
 
         Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(Path.Combine(dir, "node-a.key")));
@@ -44,7 +44,7 @@ public class DevCertificateGeneratorTests
     [Fact]
     public void Generate_AddsNodeNameSanAndEmptyCrl()
     {
-        string dir = Path.Combine(Path.GetTempPath(), "msmt-gateway-tests", "gen-" + Guid.NewGuid().ToString("N"));
+        string dir = Directory.CreateTempSubdirectory("msmt-gen-").FullName;
 
         DevCertificateGenerator.Generate(dir, ["node-a"], force: false);
 
@@ -57,7 +57,7 @@ public class DevCertificateGeneratorTests
     [Fact]
     public void Generate_CrlLastsAYear()
     {
-        string dir = Path.Combine(Path.GetTempPath(), "msmt-gateway-tests", "gen-" + Guid.NewGuid().ToString("N"));
+        string dir = Directory.CreateTempSubdirectory("msmt-gen-").FullName;
 
         DevCertificateGenerator.Generate(dir, ["node-a"], force: false);
 
@@ -70,7 +70,7 @@ public class DevCertificateGeneratorTests
     [Fact]
     public void Generate_Revoke_ListsNodeInCrl()
     {
-        string dir = Path.Combine(Path.GetTempPath(), "msmt-gateway-tests", "gen-" + Guid.NewGuid().ToString("N"));
+        string dir = Directory.CreateTempSubdirectory("msmt-gen-").FullName;
 
         DevCertificateGenerator.Generate(dir, ["node-a", "node-b"], force: false, revoke: ["node-a"]);
 
@@ -84,7 +84,7 @@ public class DevCertificateGeneratorTests
     [Fact]
     public void Generate_WithoutForce_KeepsExistingFiles()
     {
-        string dir = Path.Combine(Path.GetTempPath(), "msmt-gateway-tests", "gen-" + Guid.NewGuid().ToString("N"));
+        string dir = Directory.CreateTempSubdirectory("msmt-gen-").FullName;
         DevCertificateGenerator.Generate(dir, ["node-a"], force: false);
         string before = File.ReadAllText(Path.Combine(dir, "node-a.pem"));
 

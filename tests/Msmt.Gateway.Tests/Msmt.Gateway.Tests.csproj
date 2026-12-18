@@ -27,5 +27,10 @@
 
   <ItemGroup>
     <Using Include="Xunit" />
+    <Using Include="Msmt.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="../Shared/TestEnvironment.cs" Link="TestEnvironment.Shared.cs" />
   </ItemGroup>
 </Project>

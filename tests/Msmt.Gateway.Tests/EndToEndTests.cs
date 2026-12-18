@@ -74,7 +74,7 @@ public sealed class EndToEndTests : IAsyncLifetime
     [Fact]
     public async Task RevokedPeer_IsRejected()
     {
-        string certs = Path.Combine(Path.GetTempPath(), "msmt-gateway-tests", "revoked-" + Guid.NewGuid().ToString("N"));
+        string certs = Directory.CreateTempSubdirectory("msmt-revoked-").FullName;
         DevCertificateGenerator.Generate(certs, ["node-a", "node-b"], force: false, revoke: ["node-a"]);
         int portA = TestNetwork.FreePort(), portB = TestNetwork.FreePort();
         TestNode a = await Start("node-a", portA, "node-b", portB, TransportMode.Message, certsDir: certs, useCrl: true);

@@ -165,8 +165,9 @@ system OpenSSL on Linux.
 - **Revocation (ICD §5.3.1).** Set `Gateway:Certificate:CrlPem` to one or more CRL files. Every certificate
   in a peer's chain must then be covered by a current CRL from its issuer; a revoked, CRL-less or
   expired-CRL peer fails the handshake. With no CRLs configured, revocation isn't checked and the gateway
-  logs a warning at startup. Checks are offline only (no OCSP). `generate-certs` writes a 30-day `ca.crl.pem`
-  and accepts `--revoke <node>` for testing.
+  logs a warning at startup. Checks are offline only (no OCSP). CRL files are read at startup, so restart a
+  node after publishing a new CRL. `generate-certs` writes a one-year `ca.crl.pem` and accepts `--revoke <node>`
+  for testing.
 - **Host names.** In the compose demo, peers address each other as `node-a`/`node-b`. The certificates carry
   those names, and SNI is required and checked. Real deployments should use fully qualified DNS names
   (ICD §5.3.4). Name matching is OpenSSL's: the CN is used only when a certificate has no DNS SAN, and

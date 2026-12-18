@@ -210,14 +210,14 @@ public sealed class MsmtTlsChannelTests
         (_, X509Certificate2Collection otherAuthorities) = TestMsmtCertificates.CreateExpiredServer();
         MsmtCredentials Credentials(X509Certificate2 identity) => new() { Identity = identity, TrustedAuthorities = otherAuthorities };
 
-        (Socket clientSocket, Socket serverSocket, MsmtNameTarget target) = await ConnectSockets();
+        (Socket clientSocket, Socket serverSocket) = await TestTls.ConnectSockets();
         MsmtTlsChannel client = new(clientSocket, null);
         MsmtTlsChannel server = new(serverSocket, null);
         using (client)
         using (server)
         {
-            Task serverHandshake = server.AcceptAsServer(new MsmtTlsServer(Credentials(certificateB), false), CancellationToken.None);
-            Task clientHandshake = client.ConnectAsClient(new MsmtTlsClient(Credentials(certificateA), target), CancellationToken.None);
+            Task serverHandshake = server.AcceptAsServer(Credentials(certificateB), false, CancellationToken.None);
+            Task clientHandshake = client.ConnectAsClient(Credentials(certificateA), "127.0.0.1", CancellationToken.None);
 
             await Assert.ThrowsAnyAsync<Exception>(() => clientHandshake.WaitAsync(waitLimit));
             await Assert.ThrowsAnyAsync<Exception>(() => serverHandshake.WaitAsync(waitLimit));
@@ -229,40 +229,15 @@ public sealed class MsmtTlsChannelTests
         (X509Certificate2 certificateA, X509Certificate2 certificateB, X509Certificate2Collection trustedAuthorities) = TestMsmtCertificates.Create();
         MsmtCredentials Credentials(X509Certificate2 identity) => new() { Identity = identity, TrustedAuthorities = trustedAuthorities };
 
-        (Socket clientSocket, Socket serverSocket, MsmtNameTarget target) = await ConnectSockets();
+        (Socket clientSocket, Socket serverSocket) = await TestTls.ConnectSockets();
         MsmtTlsChannel client = new(clientSocket, stallTimeout);
         MsmtTlsChannel server = new(serverSocket, stallTimeout);
 
-        Task serverHandshake = server.AcceptAsServer(new MsmtTlsServer(Credentials(certificateB), false), CancellationToken.None);
-        Task clientHandshake = client.ConnectAsClient(new MsmtTlsClient(Credentials(certificateA), target), CancellationToken.None);
+        Task serverHandshake = server.AcceptAsServer(Credentials(certificateB), false, CancellationToken.None);
+        Task clientHandshake = client.ConnectAsClient(Credentials(certificateA), "127.0.0.1", CancellationToken.None);
         await Task.WhenAll(clientHandshake, serverHandshake).WaitAsync(waitLimit);
         return (client, server);
     }
 
-    private async Task<(Socket Client, Socket Server, MsmtNameTarget Target)> ConnectSockets()
-    {
-        using TcpListener listener = new(IPAddress.Loopback, 0);
-        listener.Start();
-        int port = ((IPEndPoint)listener.LocalEndpoint).Port;
-
-        Task<Socket> accepting = listener.AcceptSocketAsync();
-        Socket clientSocket = new(SocketType.Stream, ProtocolType.Tcp);
-        await clientSocket.ConnectAsync(IPAddress.Loopback, port);
-        Socket serverSocket = await accepting;
-        return (clientSocket, serverSocket, new MsmtNameTarget { Host = "127.0.0.1", Port = port, ServerName = "127.0.0.1" });
-    }
-
-    private async Task<byte[]> ReadExactly(MsmtTlsChannel channel, int count)
-    {
-        byte[] buffer = new byte[count];
-        int read = 0;
-        while (read < count)
-        {
-            int chunk = await channel.Read(buffer.AsMemory(read), CancellationToken.None);
-            Assert.NotEqual(0, chunk);
-            read += chunk;
-        }
-
-        return buffer;
-    }
+    private static Task<byte[]> ReadExactly(MsmtTlsChannel channel, int count) => TestTls.ReadExactly(channel, count);
 }

@@ -11,4 +11,5 @@ global using Msmt.Core;
 global using Msmt.Core.Internal;
 global using Microsoft.Extensions.DependencyInjection;
 global using Moq;
+global using Msmt.Tests;
 global using Xunit;

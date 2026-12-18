@@ -536,7 +536,7 @@ public sealed class MsmtSessionLifecycleTests
         await socket.ConnectAsync(listener.Host, listener.Port);
         MsmtTlsChannel channel = new(socket, null);
         MsmtNameTarget target = new() { Host = listener.Host, Port = listener.Port, ServerName = listener.Host };
-        await channel.ConnectAsClient(new MsmtTlsClient(new MsmtCredentials { Identity = certificate, TrustedAuthorities = trustedAuthorities }, target), CancellationToken.None);
+        await channel.ConnectAsClient(new MsmtCredentials { Identity = certificate, TrustedAuthorities = trustedAuthorities }, target.ServerName, CancellationToken.None);
         return channel;
     }
 

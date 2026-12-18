@@ -28,7 +28,6 @@ struct msmt_ctx {
 
 struct msmt_conn {
     SSL *ssl;
-    msmt_ctx *ctx;
     int key_updates_received;
     char error[1024];
 };
@@ -109,41 +108,19 @@ static int is_dns_name(const char *name)
     }
 }
 
-/* Extracts the host_name entry of a raw server_name extension (RFC 6066) into out. */
-static int sni_host_name(const unsigned char *ext, size_t len, char *out, size_t out_len)
-{
-    if (len < 2 || (size_t)((ext[0] << 8) | ext[1]) != len - 2) return 0;
-    for (size_t i = 2; i + 3 <= len;) {
-        unsigned type = ext[i];
-        size_t name_len = (size_t)((ext[i + 1] << 8) | ext[i + 2]);
-        i += 3;
-        if (i + name_len > len) return 0;
-        if (type == TLSEXT_NAMETYPE_host_name) {
-            if (name_len == 0 || name_len >= out_len || memchr(ext + i, 0, name_len)) return 0;
-            memcpy(out, ext + i, name_len);
-            out[name_len] = 0;
-            return 1;
-        }
-        i += name_len;
-    }
-    return 0;
-}
-
-/* ICD 5.3.4: servers abort connections without a valid server_name. */
-static int on_client_hello(SSL *ssl, int *alert, void *arg)
+/* ICD 5.3.4: servers abort connections without a valid server_name. OpenSSL calls this with or without SNI. */
+static int on_server_name(SSL *ssl, int *alert, void *arg)
 {
     msmt_ctx *ctx = arg;
     msmt_conn *conn = SSL_get_app_data(ssl);
-    const unsigned char *ext;
-    size_t len;
-    char name[256];
+    const char *sent = SSL_get_servername(ssl, TLSEXT_NAMETYPE_host_name);
 
-    if (!SSL_client_hello_get0_ext(ssl, TLSEXT_TYPE_server_name, &ext, &len)) {
+    if (!sent) {
         append(conn->error, sizeof conn->error, "client sent no server_name (SNI)");
-    } else if (!sni_host_name(ext, len, name, sizeof name)) {
-        append(conn->error, sizeof conn->error, "client sent a malformed server_name (SNI)");
-    } else if (is_ip_literal(name) ? ctx->require_fqdn : !is_dns_name(name)) {
+    } else if (is_ip_literal(sent) ? ctx->require_fqdn : !is_dns_name(sent)) {
         /* The name is attacker-supplied: keep only host-name characters before it reaches any log. */
+        char name[256];
+        snprintf(name, sizeof name, "%s", sent);
         for (char *p = name; *p; p++) {
             if (!isalnum((unsigned char)*p) && !strchr(".-:", *p)) *p = '?';
         }
@@ -151,10 +128,10 @@ static int on_client_hello(SSL *ssl, int *alert, void *arg)
         snprintf(line, sizeof line, "client server_name '%s' is not an acceptable host name", name);
         append(conn->error, sizeof conn->error, line);
     } else {
-        return SSL_CLIENT_HELLO_SUCCESS;
+        return SSL_TLSEXT_ERR_OK;
     }
     *alert = SSL_AD_UNRECOGNIZED_NAME;
-    return SSL_CLIENT_HELLO_ERROR;
+    return SSL_TLSEXT_ERR_ALERT_FATAL;
 }
 
 /* --- certificates --------------------------------------------------------------------------------- */
@@ -177,43 +154,27 @@ static void on_message(int write_p, int version, int content_type, const void *b
     (void)version;
     (void)arg;
     if (!write_p && content_type == SSL3_RT_HANDSHAKE && len > 0 && ((const unsigned char *)buf)[0] == SSL3_MT_KEY_UPDATE) {
-        msmt_conn *conn = SSL_get_app_data(ssl);
-        if (conn) conn->key_updates_received++;
+        ((msmt_conn *)SSL_get_app_data(ssl))->key_updates_received++;
     }
 }
 
-static BIO *pem_bio(const char *pem)
+/* Adds every certificate and CRL in pem to store and counts them; returns 0 on a parse or store error. */
+static int load_pem(X509_STORE *store, const char *pem, int *certs, int *crls)
 {
-    return BIO_new_mem_buf(pem, -1);
-}
-
-/* Adds every certificate and CRL in pem to store; returns the number added, or -1 on a parse error. */
-static int add_pem_objects(X509_STORE *store, const char *pem, int crls)
-{
-    BIO *bio = pem_bio(pem);
-    int added = 0;
-    for (;;) {
-        int ok;
-        if (crls) {
-            X509_CRL *crl = PEM_read_bio_X509_CRL(bio, NULL, NULL, NULL);
-            if (!crl) break;
-            ok = X509_STORE_add_crl(store, crl);
-            X509_CRL_free(crl);
-        } else {
-            X509 *cert = PEM_read_bio_X509(bio, NULL, NULL, NULL);
-            if (!cert) break;
-            ok = X509_STORE_add_cert(store, cert);
-            X509_free(cert);
-        }
-        if (!ok) { added = -1; break; }
-        added++;
-    }
+    BIO *bio = BIO_new_mem_buf(pem, -1);
+    STACK_OF(X509_INFO) *items = bio ? PEM_X509_INFO_read_bio(bio, NULL, NULL, NULL) : NULL;
     BIO_free(bio);
-    /* Running out of PEM blocks leaves a "no start line" error; anything else is a real parse error. */
-    unsigned long last = ERR_peek_last_error();
-    if (added >= 0 && last && ERR_GET_REASON(last) != PEM_R_NO_START_LINE) added = -1;
-    else ERR_clear_error();
-    return added;
+    if (!items) return 0;
+
+    int ok = 1;
+    *certs = *crls = 0;
+    for (int i = 0; ok && i < sk_X509_INFO_num(items); i++) {
+        X509_INFO *item = sk_X509_INFO_value(items, i);
+        if (item->x509) { ok = X509_STORE_add_cert(store, item->x509); ++*certs; }
+        if (item->crl) { ok = ok && X509_STORE_add_crl(store, item->crl); ++*crls; }
+    }
+    sk_X509_INFO_pop_free(items, X509_INFO_free);
+    return ok;
 }
 
 static msmt_ctx *ctx_error(SSL_CTX *ssl_ctx, char *err, size_t err_len, const char *what)
@@ -244,10 +205,10 @@ msmt_ctx *msmt_ctx_new(int is_server, const char *cert_pem, const char *key_pem,
     SSL_CTX_set_num_tickets(ssl_ctx, 0);
     SSL_CTX_set_session_cache_mode(ssl_ctx, SSL_SESS_CACHE_OFF);
 
-    BIO *bio = pem_bio(cert_pem);
+    BIO *bio = BIO_new_mem_buf(cert_pem, -1);
     X509 *cert = PEM_read_bio_X509(bio, NULL, NULL, NULL);
     BIO_free(bio);
-    bio = pem_bio(key_pem);
+    bio = BIO_new_mem_buf(key_pem, -1);
     EVP_PKEY *key = PEM_read_bio_PrivateKey(bio, NULL, NULL, NULL);
     BIO_free(bio);
     int identity_ok = cert && key && EVP_PKEY_is_a(key, "RSA") && SSL_CTX_use_certificate(ssl_ctx, cert)
@@ -259,9 +220,11 @@ msmt_ctx *msmt_ctx_new(int is_server, const char *cert_pem, const char *key_pem,
     /* Trust only the configured authorities, never the system store. */
     X509_STORE *store = X509_STORE_new();
     SSL_CTX_set_cert_store(ssl_ctx, store);
-    if (add_pem_objects(store, ca_pem, 0) <= 0) return ctx_error(ssl_ctx, err, err_len, "cannot load the trusted CA certificates");
+    int certs, crls;
+    if (!load_pem(store, ca_pem, &certs, &crls) || certs == 0)
+        return ctx_error(ssl_ctx, err, err_len, "cannot load the trusted CA certificates");
     if (crl_pem && *crl_pem) {
-        if (add_pem_objects(store, crl_pem, 1) <= 0) return ctx_error(ssl_ctx, err, err_len, "cannot load the CRLs");
+        if (!load_pem(store, crl_pem, &certs, &crls) || crls == 0) return ctx_error(ssl_ctx, err, err_len, "cannot load the CRLs");
         X509_STORE_set_flags(store, X509_V_FLAG_CRL_CHECK | X509_V_FLAG_CRL_CHECK_ALL);
     }
 
@@ -273,7 +236,10 @@ msmt_ctx *msmt_ctx_new(int is_server, const char *cert_pem, const char *key_pem,
     ctx->ssl_ctx = ssl_ctx;
     ctx->is_server = is_server;
     ctx->require_fqdn = require_fqdn;
-    if (is_server) SSL_CTX_set_client_hello_cb(ssl_ctx, on_client_hello, ctx);
+    if (is_server) {
+        SSL_CTX_set_tlsext_servername_callback(ssl_ctx, on_server_name);
+        SSL_CTX_set_tlsext_servername_arg(ssl_ctx, ctx);
+    }
     return ctx;
 }
 
@@ -290,7 +256,6 @@ msmt_conn *msmt_conn_new(msmt_ctx *ctx, const char *server_name)
 {
     msmt_conn *conn = calloc(1, sizeof *conn);
     if (!conn) return NULL;
-    conn->ctx = ctx;
     conn->ssl = SSL_new(ctx->ssl_ctx);
     BIO *in = BIO_new(BIO_s_mem());
     BIO *out = BIO_new(BIO_s_mem());
@@ -348,8 +313,7 @@ size_t msmt_conn_output_pending(msmt_conn *conn)
 size_t msmt_conn_take_output(msmt_conn *conn, uint8_t *out, size_t len)
 {
     size_t read = 0;
-    if (msmt_conn_output_pending(conn) == 0 || !BIO_read_ex(SSL_get_wbio(conn->ssl), out, len, &read)) return 0;
-    return read;
+    return BIO_read_ex(SSL_get_wbio(conn->ssl), out, len, &read) ? read : 0;
 }
 
 int msmt_conn_write(msmt_conn *conn, const uint8_t *data, size_t len)
@@ -361,6 +325,14 @@ int msmt_conn_write(msmt_conn *conn, const uint8_t *data, size_t len)
     return ret == 1 ? MSMT_OK : status(conn, ret);
 }
 
+/* Writes a KeyUpdate now: SSL_key_update only schedules it for the next record otherwise. */
+static int send_key_update(msmt_conn *conn, int type)
+{
+    if (!SSL_key_update(conn->ssl, type)) return fail(conn);
+    int ret = SSL_do_handshake(conn->ssl);
+    return ret == 1 ? MSMT_OK : status(conn, ret);
+}
+
 int msmt_conn_read(msmt_conn *conn, uint8_t *buf, size_t len, size_t *read)
 {
     begin(conn);
@@ -368,22 +340,17 @@ int msmt_conn_read(msmt_conn *conn, uint8_t *buf, size_t len, size_t *read)
     int ret = SSL_read_ex(conn->ssl, buf, len, read);
     if (ret == 1) return MSMT_OK;
     int result = status(conn, ret);
-    /* OpenSSL answers a peer's KeyUpdate request only with our next write; answer it now instead. */
-    if (result == MSMT_WANT_READ && SSL_get_key_update_type(conn->ssl) != SSL_KEY_UPDATE_NONE) {
-        if (!SSL_key_update(conn->ssl, SSL_KEY_UPDATE_NOT_REQUESTED)) return fail(conn);
-        ret = SSL_do_handshake(conn->ssl);
-        if (ret != 1 && status(conn, ret) == MSMT_ERROR) return MSMT_ERROR;
-    }
+    /* OpenSSL answers a peer's KeyUpdate request only with our next write; answer it once reading drains. */
+    if (result == MSMT_WANT_READ && SSL_get_key_update_type(conn->ssl) != SSL_KEY_UPDATE_NONE
+        && send_key_update(conn, SSL_KEY_UPDATE_NOT_REQUESTED) == MSMT_ERROR)
+        return MSMT_ERROR;
     return result;
 }
 
 int msmt_conn_key_update(msmt_conn *conn)
 {
     begin(conn);
-    if (!SSL_key_update(conn->ssl, SSL_KEY_UPDATE_REQUESTED)) return fail(conn);
-    /* SSL_key_update only schedules the message; write it now rather than with the next record. */
-    int ret = SSL_do_handshake(conn->ssl);
-    return ret == 1 ? MSMT_OK : status(conn, ret);
+    return send_key_update(conn, SSL_KEY_UPDATE_REQUESTED);
 }
 
 int msmt_conn_shutdown(msmt_conn *conn)
@@ -398,10 +365,10 @@ int msmt_conn_peer_cert_der(msmt_conn *conn, uint8_t *buf, size_t len)
     X509 *cert = SSL_get1_peer_certificate(conn->ssl);
     if (!cert) return -1;
     int size = i2d_X509(cert, NULL);
-    if (size > 0 && (size_t)size <= len) {
+    if (buf && size > 0 && (size_t)size <= len) {
         unsigned char *p = buf;
         i2d_X509(cert, &p);
-    } else {
+    } else if (buf) {
         size = -1;
     }
     X509_free(cert);

@@ -9,21 +9,24 @@ namespace Msmt.Core.Internal;
 /// </summary>
 internal sealed unsafe class MsmtTlsConnection : IDisposable
 {
-    private const int ChunkSize = 16 * 1024;
+    public const int ChunkSize = 16 * 1024;
 
-    // Holding the context keeps its native SSL_CTX alive for as long as this connection uses it.
-    private readonly MsmtTlsContext context;
     private readonly MsmtTlsNative.ConnectionHandle handle;
+    private readonly byte[] readBuffer = new byte[ChunkSize];
 
     public MsmtTlsConnection(MsmtTlsContext context, string? serverName)
     {
-        this.context = context;
-        handle = MsmtTlsNative.ConnectionNew(context.Handle, string.IsNullOrEmpty(serverName) ? null : serverName);
+        // The native connection's server-name callback uses the context's native struct, so the context must
+        // stay reachable for as long as this connection is.
+        Context = context;
+        handle = MsmtTlsNative.ConnectionNew(context.Handle, serverName);
         if (handle.IsInvalid)
         {
-            throw new InvalidOperationException($"OpenSSL could not create a TLS connection for server name '{serverName}'.");
+            throw new InvalidOperationException("OpenSSL could not create a TLS connection.");
         }
     }
+
+    public MsmtTlsContext Context { get; }
 
     /// <summary>Gets whether the connection has ended: close_notify sent or received, or a fatal error.</summary>
     public bool IsClosed { get; private set; }
@@ -44,21 +47,21 @@ internal sealed unsafe class MsmtTlsConnection : IDisposable
     /// <returns><see langword="true"/> once it has completed.</returns>
     public bool Handshake() => Check(MsmtTlsNative.Handshake(handle)) == MsmtTlsNative.Ok;
 
-    public List<byte[]> TakeOutput()
+    public IReadOnlyList<byte[]> TakeOutput()
     {
-        List<byte[]> output = [];
-        nuint pending;
-        while ((pending = MsmtTlsNative.OutputPending(handle)) > 0)
+        nuint pending = MsmtTlsNative.OutputPending(handle);
+        if (pending == 0)
         {
-            byte[] chunk = new byte[(int)pending];
-            fixed (byte* pointer = chunk)
-            {
-                nuint taken = MsmtTlsNative.TakeOutput(handle, pointer, pending);
-                output.Add(taken == pending ? chunk : chunk[..(int)taken]);
-            }
+            return [];
         }
 
-        return output;
+        // The output BIO holds everything written so far, so one read drains it.
+        byte[] output = new byte[(int)pending];
+        fixed (byte* pointer = output)
+        {
+            nuint taken = MsmtTlsNative.TakeOutput(handle, pointer, pending);
+            return [taken == pending ? output : output[..(int)taken]];
+        }
     }
 
     public void Write(ReadOnlySpan<byte> data)
@@ -73,14 +76,13 @@ internal sealed unsafe class MsmtTlsConnection : IDisposable
     public List<byte[]> ReadAvailable()
     {
         List<byte[]> received = [];
-        byte[] buffer = new byte[ChunkSize];
         while (!IsClosed)
         {
             int status;
             nuint read;
-            fixed (byte* pointer = buffer)
+            fixed (byte* pointer = readBuffer)
             {
-                status = Check(MsmtTlsNative.Read(handle, pointer, (nuint)buffer.Length, out read));
+                status = Check(MsmtTlsNative.Read(handle, pointer, (nuint)readBuffer.Length, out read));
             }
 
             if (status != MsmtTlsNative.Ok)
@@ -88,7 +90,7 @@ internal sealed unsafe class MsmtTlsConnection : IDisposable
                 break;
             }
 
-            received.Add(buffer[..(int)read]);
+            received.Add(readBuffer[..(int)read]);
         }
 
         return received;
@@ -106,21 +108,22 @@ internal sealed unsafe class MsmtTlsConnection : IDisposable
 
     public X509Certificate2? PeerCertificate()
     {
-        byte[] buffer = new byte[64 * 1024];
-        int length;
-        fixed (byte* pointer = buffer)
+        int length = MsmtTlsNative.PeerCertificateDer(handle, null, 0);
+        if (length <= 0)
         {
-            length = MsmtTlsNative.PeerCertificateDer(handle, pointer, (nuint)buffer.Length);
+            return null;
         }
 
-        return length > 0 ? X509CertificateLoader.LoadCertificate(buffer.AsSpan(0, length)) : null;
+        byte[] der = new byte[length];
+        fixed (byte* pointer = der)
+        {
+            length = MsmtTlsNative.PeerCertificateDer(handle, pointer, (nuint)der.Length);
+        }
+
+        return length > 0 ? X509CertificateLoader.LoadCertificate(der) : null;
     }
 
-    public void Dispose()
-    {
-        handle.Dispose();
-        GC.KeepAlive(context);
-    }
+    public void Dispose() => handle.Dispose();
 
     private int Check(int status)
     {

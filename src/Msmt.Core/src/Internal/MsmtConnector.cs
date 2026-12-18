@@ -78,10 +78,9 @@ internal sealed class MsmtConnector(MsmtOptions options, bool requireFullyQualif
             await socket.ConnectAsync(target.Host, target.Port, handshake.Token);
             MsmtProtocol.ApplyTcpKeepAlive(socket, options.TcpKeepAliveTime);
 
-            MsmtTlsClient tls = new(options.Credentials, target);
-            await channel.ConnectAsClient(tls, handshake.Token);
+            MsmtIdentity server = await channel.ConnectAsClient(options.Credentials, target.ServerName, handshake.Token);
 
-            await connection.CompleteHandshake(tls.ServerIdentity!, handshake.Token);
+            await connection.CompleteHandshake(server, handshake.Token);
         }
         catch (Exception exception)
         {
@@ -101,10 +100,9 @@ internal sealed class MsmtConnector(MsmtOptions options, bool requireFullyQualif
         {
             MsmtProtocol.ApplyTcpKeepAlive(socket, options.TcpKeepAliveTime);
 
-            MsmtTlsServer tls = new(options.Credentials, requireFullyQualifiedHostname);
-            await channel.AcceptAsServer(tls, handshake.Token);
+            MsmtIdentity client = await channel.AcceptAsServer(options.Credentials, requireFullyQualifiedHostname, handshake.Token);
 
-            await connection.CompleteHandshake(tls.ClientIdentity!, handshake.Token);
+            await connection.CompleteHandshake(client, handshake.Token);
         }
         catch (Exception exception)
         {

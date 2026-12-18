@@ -1,12 +1,6 @@
 namespace Msmt.Core.Internal;
 
-/// <summary>
-/// A TLS 1.3 connection over a socket that reads and writes concurrently and never blocks a thread.
-/// The TLS engine (<see cref="MsmtTlsConnection"/>, OpenSSL via libmsmttls) never touches the socket: a
-/// read loop feeds received bytes in and collects decrypted data, and a single write loop sends whatever
-/// the engine produces, in the order it was produced, so nothing here ever needs a socket close to be
-/// interrupted.
-/// </summary>
+/// <summary>A TLS 1.3 connection over a socket that reads and writes concurrently and never blocks a thread.</summary>
 internal interface IMsmtTlsChannel : IDisposable
 {
     /// <summary>Gets the underlying socket, exposed for socket options and diagnostics.</summary>
@@ -19,16 +13,18 @@ internal interface IMsmtTlsChannel : IDisposable
     Task Completion { get; }
 
     /// <summary>Performs the TLS handshake as the connecting side, then starts this channel's loops.</summary>
-    /// <param name="client">Supplies the TLS configuration and receives the server's identity.</param>
+    /// <param name="credentials">This side's identity and the certificate authorities it trusts.</param>
+    /// <param name="serverName">Sent as SNI; the server's certificate must match it.</param>
     /// <param name="cancellation">Abandons the handshake, aborting this channel.</param>
-    /// <returns>A task that completes once the handshake has finished.</returns>
-    Task ConnectAsClient(MsmtTlsClient client, CancellationToken cancellation);
+    /// <returns>The server's verified identity.</returns>
+    Task<MsmtIdentity> ConnectAsClient(MsmtCredentials credentials, string serverName, CancellationToken cancellation);
 
     /// <summary>Performs the TLS handshake as the accepting side, then starts this channel's loops.</summary>
-    /// <param name="server">Supplies the TLS configuration and receives the client's identity.</param>
+    /// <param name="credentials">This side's identity and the certificate authorities it trusts.</param>
+    /// <param name="requireFullyQualifiedHostname">Whether the client's server_name must be a DNS host name; otherwise an IP literal is also accepted.</param>
     /// <param name="cancellation">Abandons the handshake, aborting this channel.</param>
-    /// <returns>A task that completes once the handshake has finished.</returns>
-    Task AcceptAsServer(MsmtTlsServer server, CancellationToken cancellation);
+    /// <returns>The client's verified identity.</returns>
+    Task<MsmtIdentity> AcceptAsServer(MsmtCredentials credentials, bool requireFullyQualifiedHostname, CancellationToken cancellation);
 
     /// <summary>Reads decrypted application data, waiting until some is available.</summary>
     /// <param name="buffer">Receives the data.</param>
@@ -44,7 +40,7 @@ internal interface IMsmtTlsChannel : IDisposable
     /// <exception cref="IOException">The connection is closed or failed.</exception>
     Task Write(ReadOnlyMemory<byte> data, CancellationToken cancellation);
 
-    /// <summary>Sends a TLS 1.3 key update, also requesting the peer update its own sending keys. Only available on the connecting side.</summary>
+    /// <summary>Sends a TLS 1.3 key update, also requesting the peer update its own sending keys.</summary>
     void Rekey();
 
     /// <summary>Closes the connection gracefully: sends a TLS close notification, lets everything queued go out, then closes the socket.</summary>
@@ -56,7 +52,11 @@ internal interface IMsmtTlsChannel : IDisposable
     void Abort(Exception? reason = null);
 }
 
-/// <inheritdoc cref="IMsmtTlsChannel" />
+/// <summary>
+/// <see cref="IMsmtTlsChannel"/> over the OpenSSL engine (<see cref="MsmtTlsConnection"/>), which never touches
+/// the socket: a read loop feeds received bytes in and collects decrypted data, and a single write loop sends
+/// whatever the engine produces, in order, so nothing ever needs a socket close to be interrupted.
+/// </summary>
 /// <param name="socket">The connected socket to run TLS over. Owned by this channel.</param>
 /// <param name="stallTimeout">How long sending one chunk may make no progress before the channel is aborted with a <see cref="TimeoutException"/>, or <see langword="null"/> for no limit.</param>
 internal sealed class MsmtTlsChannel(Socket socket, TimeSpan? stallTimeout) : IMsmtTlsChannel
@@ -69,9 +69,11 @@ internal sealed class MsmtTlsChannel(Socket socket, TimeSpan? stallTimeout) : IM
     private readonly SemaphoreSlim credits = new(16);
     private readonly CancellationTokenSource abortSource = new();
     private readonly TaskCompletionSource completionSource = new(TaskCreationOptions.RunContinuationsAsynchronously);
-    private readonly TimeSpan closeTimeout = TimeSpan.FromSeconds(2);
-    private readonly int chunkSize = 16 * 1024;
+    private static readonly TimeSpan CloseTimeout = TimeSpan.FromSeconds(2);
+    private const int ChunkSize = MsmtTlsConnection.ChunkSize;
 
+    // Used by the handshake and then by the read loop, never at the same time.
+    private readonly byte[] receiveBuffer = new byte[ChunkSize + 512];
     private MsmtTlsConnection? tls;
     private Task? readLoop;
     private Task? writeLoop;
@@ -97,17 +99,17 @@ internal sealed class MsmtTlsChannel(Socket socket, TimeSpan? stallTimeout) : IM
     internal int KeyUpdatesReceived => tls?.KeyUpdatesReceived ?? 0;
 
     /// <inheritdoc />
-    public async Task ConnectAsClient(MsmtTlsClient client, CancellationToken cancellation)
+    public async Task<MsmtIdentity> ConnectAsClient(MsmtCredentials credentials, string serverName, CancellationToken cancellation)
     {
-        Open(client.Credentials, isServer: false, requireFqdn: false, client.Target.ServerName);
-        client.ServerIdentity = await Handshake(cancellation);
+        Open(credentials, isServer: false, requireFqdn: false, serverName);
+        return await Handshake(cancellation);
     }
 
     /// <inheritdoc />
-    public async Task AcceptAsServer(MsmtTlsServer server, CancellationToken cancellation)
+    public async Task<MsmtIdentity> AcceptAsServer(MsmtCredentials credentials, bool requireFullyQualifiedHostname, CancellationToken cancellation)
     {
-        Open(server.Credentials, isServer: true, server.RequireFullyQualifiedHostname, serverName: null);
-        server.ClientIdentity = await Handshake(cancellation);
+        Open(credentials, isServer: true, requireFullyQualifiedHostname, serverName: null);
+        return await Handshake(cancellation);
     }
 
     /// <inheritdoc />
@@ -159,7 +161,7 @@ internal sealed class MsmtTlsChannel(Socket socket, TimeSpan? stallTimeout) : IM
 
         while (remaining.Length > 0)
         {
-            ReadOnlyMemory<byte> slice = remaining[..Math.Min(remaining.Length, chunkSize)];
+            ReadOnlyMemory<byte> slice = remaining[..Math.Min(remaining.Length, ChunkSize)];
             remaining = remaining[slice.Length..];
 
             try
@@ -230,7 +232,7 @@ internal sealed class MsmtTlsChannel(Socket socket, TimeSpan? stallTimeout) : IM
 
         if (writeLoop is not null)
         {
-            await Task.WhenAny(writeLoop, Task.Delay(closeTimeout));
+            await Task.WhenAny(writeLoop, Task.Delay(CloseTimeout));
         }
 
         Abort();
@@ -298,13 +300,12 @@ internal sealed class MsmtTlsChannel(Socket socket, TimeSpan? stallTimeout) : IM
 
     private async Task<MsmtIdentity> Handshake(CancellationToken cancellation)
     {
-        byte[] buffer = new byte[chunkSize + 512];
 
         try
         {
             while (true)
             {
-                List<byte[]> output;
+                IReadOnlyList<byte[]> output;
                 bool finished = false;
                 IOException? failure = null;
                 lock (protocolLock)
@@ -344,7 +345,7 @@ internal sealed class MsmtTlsChannel(Socket socket, TimeSpan? stallTimeout) : IM
                     break;
                 }
 
-                int read = await socket.ReceiveAsync(buffer, SocketFlags.None, cancellation);
+                int read = await socket.ReceiveAsync(receiveBuffer, SocketFlags.None, cancellation);
                 if (read == 0)
                 {
                     throw new IOException("The remote peer closed the connection during the TLS handshake.");
@@ -352,7 +353,7 @@ internal sealed class MsmtTlsChannel(Socket socket, TimeSpan? stallTimeout) : IM
 
                 lock (protocolLock)
                 {
-                    tls!.Feed(buffer.AsSpan(0, read));
+                    tls!.Feed(receiveBuffer.AsSpan(0, read));
                 }
             }
         }
@@ -394,13 +395,12 @@ internal sealed class MsmtTlsChannel(Socket socket, TimeSpan? stallTimeout) : IM
 
     private async Task ReadLoop()
     {
-        byte[] buffer = new byte[chunkSize + 512];
 
         try
         {
             while (true)
             {
-                int read = await socket.ReceiveAsync(buffer, SocketFlags.None, abortSource.Token);
+                int read = await socket.ReceiveAsync(receiveBuffer, SocketFlags.None, abortSource.Token);
                 if (read == 0)
                 {
                     inbound.Writer.TryComplete();
@@ -413,7 +413,7 @@ internal sealed class MsmtTlsChannel(Socket socket, TimeSpan? stallTimeout) : IM
                 {
                     lock (protocolLock)
                     {
-                        tls!.Feed(buffer.AsSpan(0, read));
+                        tls!.Feed(receiveBuffer.AsSpan(0, read));
                         received = tls.ReadAvailable();
                         // Reading can produce output too: a KeyUpdate reply, or an alert.
                         Enqueue(tls.TakeOutput(), releasesCredit: false);
@@ -500,7 +500,7 @@ internal sealed class MsmtTlsChannel(Socket socket, TimeSpan? stallTimeout) : IM
         }
     }
 
-    private bool Enqueue(List<byte[]> output, bool releasesCredit)
+    private bool Enqueue(IReadOnlyList<byte[]> output, bool releasesCredit)
     {
         for (int index = 0; index < output.Count; index++)
         {
