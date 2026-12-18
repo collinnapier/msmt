@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Options;
+using Msmt.Core;
 using Msmt.Gateway.Configuration;
 using Msmt.Gateway.Transport;
 
@@ -19,6 +20,8 @@ public static class HealthEndpoints
                 rekeyLimit = settings.RekeyLimit,
                 peers = settings.Peers.Keys.Order(StringComparer.OrdinalIgnoreCase).ToArray(),
                 precedences = Enum.GetNames<Precedence>(),
+                fips = MsmtFips.IsEnabled,
+                openSsl = MsmtFips.OpenSslVersion,
             };
         });
 
@@ -31,6 +34,8 @@ public static class HealthEndpoints
                 mode = settings.Mode,
                 rekeyLimit = settings.RekeyLimit,
                 listening = transport.ListeningPort,
+                fips = MsmtFips.IsEnabled,
+                openSsl = MsmtFips.OpenSslVersion,
                 peers = await transport.GetPeerHealthAsync(cancellationToken),
             };
         });

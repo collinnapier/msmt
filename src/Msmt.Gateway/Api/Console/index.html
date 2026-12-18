@@ -456,9 +456,10 @@
       state.node = info.node;
       document.title = `${info.node}: MSMT message console`;
       $("node-name").textContent = info.node;
-      $("node-mode").textContent = info.mode === "Message"
+      const mode = info.mode === "Message"
         ? (info.rekeyLimit > 1 ? `Message mode with rekeying every ${info.rekeyLimit} messages` : "Message mode")
         : "Session mode";
+      $("node-mode").textContent = `${mode}, OpenSSL ${info.openSsl}, ${info.fips ? "FIPS provider active" : "not FIPS"}`;
       setupCompose(info);
     } catch (err) {
       $("node-mode").textContent = `Could not load node settings: ${err.message}`;

@@ -40,6 +40,33 @@ public class DevCertificateGeneratorTests
     }
 
     [Fact]
+    public void Generate_AddsNodeNameSanAndEmptyCrl()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "msmt-gateway-tests", "gen-" + Guid.NewGuid().ToString("N"));
+
+        DevCertificateGenerator.Generate(dir, ["node-a"], force: false);
+
+        using X509Certificate2 nodeA = X509CertificateLoader.LoadCertificateFromFile(Path.Combine(dir, "node-a.pem"));
+        Assert.Contains("node-a", nodeA.Extensions.OfType<X509SubjectAlternativeNameExtension>().Single().EnumerateDnsNames());
+        CertificateRevocationListBuilder crl = CertificateRevocationListBuilder.LoadPem(File.ReadAllText(Path.Combine(dir, "ca.crl.pem")), out _);
+        Assert.False(crl.RemoveEntry(nodeA.SerialNumberBytes.Span));
+    }
+
+    [Fact]
+    public void Generate_Revoke_ListsNodeInCrl()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "msmt-gateway-tests", "gen-" + Guid.NewGuid().ToString("N"));
+
+        DevCertificateGenerator.Generate(dir, ["node-a", "node-b"], force: false, revoke: ["node-a"]);
+
+        using X509Certificate2 nodeA = X509CertificateLoader.LoadCertificateFromFile(Path.Combine(dir, "node-a.pem"));
+        using X509Certificate2 nodeB = X509CertificateLoader.LoadCertificateFromFile(Path.Combine(dir, "node-b.pem"));
+        CertificateRevocationListBuilder crl = CertificateRevocationListBuilder.LoadPem(File.ReadAllText(Path.Combine(dir, "ca.crl.pem")), out _);
+        Assert.True(crl.RemoveEntry(nodeA.SerialNumberBytes.Span));
+        Assert.False(crl.RemoveEntry(nodeB.SerialNumberBytes.Span));
+    }
+
+    [Fact]
     public void Generate_WithoutForce_KeepsExistingFiles()
     {
         string dir = Path.Combine(Path.GetTempPath(), "msmt-gateway-tests", "gen-" + Guid.NewGuid().ToString("N"));

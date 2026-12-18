@@ -25,9 +25,14 @@ public sealed class TestNode : IAsyncDisposable
     public HttpClient Client { get; }
 
     /// <summary>Starts a node named <paramref name="node"/> on <paramref name="port"/> whose only peer is <paramref name="peer"/> on <paramref name="peerPort"/>.</summary>
-    public static async Task<TestNode> StartAsync(string node, int port, string peer, int peerPort, TransportMode mode, int rekeyLimit = 1, string? expectedPeerSubject = null)
+    /// <param name="certsDir">Directory of generate-certs output; defaults to the shared test certificates.</param>
+    /// <param name="useCrl">Configures the directory's <c>ca.crl.pem</c> as this node's CRL.</param>
+    /// <param name="extraSettings">Configuration overrides, e.g. <c>Gateway:RequireFips</c>.</param>
+    public static async Task<TestNode> StartAsync(string node, int port, string peer, int peerPort, TransportMode mode, int rekeyLimit = 1, string? expectedPeerSubject = null,
+        string? certsDir = null, bool useCrl = false, IReadOnlyDictionary<string, string?>? extraSettings = null)
     {
-        TestCerts certs = TestCerts.Instance;
+        string dir = certsDir ?? TestCerts.Instance.Dir;
+        string Cert(string file) => Path.Combine(dir, file);
         string db = Path.Combine(Path.GetTempPath(), "msmt-gateway-tests", "db", $"{node}-{Guid.NewGuid():N}.db");
         Directory.CreateDirectory(Path.GetDirectoryName(db)!);
 
@@ -38,9 +43,9 @@ public sealed class TestNode : IAsyncDisposable
             ["Gateway:RekeyLimit"] = rekeyLimit.ToString(),
             ["Gateway:ListenPort"] = port.ToString(),
             ["Gateway:RequireFullyQualifiedHostname"] = "false",
-            ["Gateway:Certificate:CertPem"] = certs.PathOf(node + ".pem"),
-            ["Gateway:Certificate:KeyPem"] = certs.PathOf(node + ".key"),
-            ["Gateway:Certificate:CaPem"] = certs.PathOf("ca.pem"),
+            ["Gateway:Certificate:CertPem"] = Cert(node + ".pem"),
+            ["Gateway:Certificate:KeyPem"] = Cert(node + ".key"),
+            ["Gateway:Certificate:CaPem"] = Cert("ca.pem"),
             ["Gateway:Database"] = $"Data Source={db};Pooling=False",
             [$"Gateway:Peers:{peer}:Host"] = "127.0.0.1",
             [$"Gateway:Peers:{peer}:Port"] = peerPort.ToString(),
@@ -53,6 +58,15 @@ public sealed class TestNode : IAsyncDisposable
             ["Gateway:Timeouts:Stall"] = "00:00:05",
             ["Gateway:Timeouts:Response"] = "00:00:03",
         };
+        if (useCrl)
+        {
+            settings["Gateway:Certificate:CrlPem:0"] = Cert("ca.crl.pem");
+        }
+
+        foreach ((string key, string? value) in extraSettings ?? new Dictionary<string, string?>())
+        {
+            settings[key] = value;
+        }
 
         WebApplication app = GatewayApp.Create(["--environment", "Testing"], builder =>
         {

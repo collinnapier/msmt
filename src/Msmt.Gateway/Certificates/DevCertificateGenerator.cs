@@ -13,16 +13,19 @@ public static class DevCertificateGenerator
     private const int KeySizeBits = 3072; // Msmt.Core accepts RSA keys only, of at least 2048 bits.
 
     /// <summary>
-    /// Writes <c>ca.pem</c>/<c>ca.key</c> and <c>&lt;node&gt;.pem</c>/<c>&lt;node&gt;.key</c> into <paramref name="directory"/>.
-    /// Existing files are kept unless <paramref name="force"/> is set.
+    /// Writes <c>ca.pem</c>/<c>ca.key</c>, <c>&lt;node&gt;.pem</c>/<c>&lt;node&gt;.key</c> and a fresh CRL
+    /// <c>ca.crl.pem</c> (valid 30 days) into <paramref name="directory"/>. Existing certificates are kept
+    /// unless <paramref name="force"/> is set or the CA itself had to be created.
     /// </summary>
-    public static void Generate(string directory, IEnumerable<string> nodeNames, bool force)
+    /// <param name="revoke">Node names whose certificates the CRL lists as revoked.</param>
+    public static void Generate(string directory, IEnumerable<string> nodeNames, bool force, IEnumerable<string>? revoke = null)
     {
         Directory.CreateDirectory(directory);
         string caCertPath = Path.Combine(directory, "ca.pem");
         string caKeyPath = Path.Combine(directory, "ca.key");
 
-        using X509Certificate2 authority = force || !File.Exists(caCertPath) || !File.Exists(caKeyPath)
+        bool newAuthority = force || !File.Exists(caCertPath) || !File.Exists(caKeyPath);
+        using X509Certificate2 authority = newAuthority
             ? CreateAuthority(caCertPath, caKeyPath)
             : X509Certificate2.CreateFromPemFile(caCertPath, caKeyPath);
 
@@ -30,13 +33,27 @@ public static class DevCertificateGenerator
         {
             string certPath = Path.Combine(directory, node + ".pem");
             string keyPath = Path.Combine(directory, node + ".key");
-            if (!force && File.Exists(certPath) && File.Exists(keyPath))
+            if (newAuthority || !File.Exists(certPath) || !File.Exists(keyPath))
             {
-                continue;
+                CreateLeaf(authority, node, certPath, keyPath);
             }
-
-            CreateLeaf(authority, node, certPath, keyPath);
         }
+
+        WriteCrl(authority, directory, revoke ?? []);
+    }
+
+    private static void WriteCrl(X509Certificate2 authority, string directory, IEnumerable<string> revokedNodes)
+    {
+        CertificateRevocationListBuilder builder = new();
+        foreach (string node in revokedNodes)
+        {
+            using X509Certificate2 certificate = X509CertificateLoader.LoadCertificateFromFile(Path.Combine(directory, node + ".pem"));
+            builder.AddEntry(certificate, DateTimeOffset.UtcNow, X509RevocationReason.KeyCompromise);
+        }
+
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        byte[] crl = builder.Build(authority, now.ToUnixTimeSeconds(), now.AddDays(30), HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1, now.AddMinutes(-5));
+        File.WriteAllText(Path.Combine(directory, "ca.crl.pem"), PemEncoding.WriteString("X509 CRL", crl) + "\n");
     }
 
     private static X509Certificate2 CreateAuthority(string certPath, string keyPath)
@@ -65,6 +82,7 @@ public static class DevCertificateGenerator
         request.CertificateExtensions.Add(X509AuthorityKeyIdentifierExtension.CreateFromCertificate(authority, true, false));
 
         SubjectAlternativeNameBuilder san = new();
+        san.AddDnsName(node); // how peers address each other on a container network
         san.AddDnsName("localhost");
         san.AddIpAddress(IPAddress.Loopback);
         request.CertificateExtensions.Add(san.Build());

@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Msmt.Gateway.Certificates;
 using Msmt.Gateway.Configuration;
 
 namespace Msmt.Gateway.Tests;
@@ -20,9 +21,9 @@ public sealed class EndToEndTests : IAsyncLifetime
         }
     }
 
-    private async Task<TestNode> Start(string node, int port, string peer, int peerPort, TransportMode mode, int rekeyLimit = 1, string? expectedPeerSubject = null)
+    private async Task<TestNode> Start(string node, int port, string peer, int peerPort, TransportMode mode, int rekeyLimit = 1, string? expectedPeerSubject = null, string? certsDir = null, bool useCrl = false)
     {
-        TestNode started = await TestNode.StartAsync(node, port, peer, peerPort, mode, rekeyLimit, expectedPeerSubject);
+        TestNode started = await TestNode.StartAsync(node, port, peer, peerPort, mode, rekeyLimit, expectedPeerSubject, certsDir, useCrl);
         nodes.Add(started);
         return started;
     }
@@ -68,6 +69,23 @@ public sealed class EndToEndTests : IAsyncLifetime
 
         await a.WaitForAsync($"/messages/outbound/{id}", RowStatus(id, "Sent"));
         await b.WaitForAsync("/messages/inbound", InboundContains(Acp128ToB, "CN=node-a"));
+    }
+
+    [Fact]
+    public async Task RevokedPeer_IsRejected()
+    {
+        string certs = Path.Combine(Path.GetTempPath(), "msmt-gateway-tests", "revoked-" + Guid.NewGuid().ToString("N"));
+        DevCertificateGenerator.Generate(certs, ["node-a", "node-b"], force: false, revoke: ["node-a"]);
+        int portA = TestNetwork.FreePort(), portB = TestNetwork.FreePort();
+        TestNode a = await Start("node-a", portA, "node-b", portB, TransportMode.Message, certsDir: certs, useCrl: true);
+        TestNode b = await Start("node-b", portB, "node-a", portA, TransportMode.Message, certsDir: certs, useCrl: true);
+
+        int id = (await a.PostMessageAsync("node-b", Acp128ToB)).GetProperty("id").GetInt32();
+
+        JsonElement row = await a.WaitForAsync($"/messages/outbound/{id}", r => r.GetProperty("attempts").GetInt32() >= 1);
+        Assert.NotEqual("Sent", row.GetProperty("status").GetString());
+        Assert.Contains("revoked", row.GetProperty("lastError").GetString());
+        Assert.Equal(0, (await b.GetJsonAsync("/messages/inbound")).GetArrayLength());
     }
 
     [Fact]

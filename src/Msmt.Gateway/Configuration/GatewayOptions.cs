@@ -30,6 +30,9 @@ public sealed class GatewayOptions
     /// <summary>Leave true outside local demos: ICD §5.3.4 requires fully qualified DNS hostnames in SNI.</summary>
     public bool RequireFullyQualifiedHostname { get; set; } = true;
 
+    /// <summary>Refuse to start unless MSMT TLS runs under the OpenSSL FIPS provider. The container image sets this.</summary>
+    public bool RequireFips { get; set; }
+
     public CertificateOptions Certificate { get; set; } = new();
 
     /// <summary>SQLite connection string.</summary>
@@ -136,7 +139,7 @@ public sealed class GatewayOptions
 
 public sealed class CertificateOptions
 {
-    /// <summary>PEM file holding this node's certificate (chain).</summary>
+    /// <summary>PEM file holding this node's certificate.</summary>
     public string CertPem { get; set; } = "";
 
     /// <summary>PEM file holding this node's private key.</summary>
@@ -144,6 +147,9 @@ public sealed class CertificateOptions
 
     /// <summary>PEM file holding the trusted authorities; optional.</summary>
     public string? CaPem { get; set; }
+
+    /// <summary>CRL files peer certificates are checked against; none = no revocation checking.</summary>
+    public string[] CrlPem { get; set; } = [];
 }
 
 public sealed class PeerOptions
