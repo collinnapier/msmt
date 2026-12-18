@@ -55,9 +55,16 @@ FROM ubuntu:${UBUNTU_TAG} AS native
 RUN apt-get update \
  && apt-get install -y --no-install-recommends build-essential libssl-dev \
  && rm -rf /var/lib/apt/lists/*
+COPY --from=fips /out/fips.so /usr/lib/x86_64-linux-gnu/ossl-modules/fips.so
+COPY --from=fips /out/fipsmodule.cnf /etc/ssl/fipsmodule.cnf
+COPY docker/openssl-fips.cnf /etc/ssl/openssl-fips.cnf
 WORKDIR /src
 COPY native/msmttls/ ./
-RUN make && mkdir -p /out && cp libmsmttls.so /out/
+# Native tests in both modes: FIPS (AES-256-GCM only) and the distro default (ICD order, ChaCha20 first).
+RUN make \
+ && OPENSSL_CONF=/etc/ssl/openssl-fips.cnf make test \
+ && make test \
+ && mkdir -p /out && cp libmsmttls.so /out/
 
 # ---------------------------------------------------------------------------------------------------------
 # 3. .NET build and publish.
