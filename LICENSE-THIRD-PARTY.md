@@ -5,9 +5,9 @@
 Source: https://github.com/Blue-Heighliner/Msmt
 
 The code in `src/Msmt.Core/` (library), `src/Msmt.Core/Docs/` (documentation, including the MSMT ICD v1.2
-transcription) and `tests/Msmt.Core.Tests/` (tests) was copied from that repository. The only change is
-the rename of the `BlueHeighliner.Msmt` namespace/assembly to `Msmt.Core` (and `BlueHeighliner.Msmt.Tests`
-to `Msmt.Core.Tests`), plus project-file packaging metadata removal. It is used under the MIT License:
+transcription) and `tests/Msmt.Core.Tests/` (tests) is based on that repository: the `BlueHeighliner.Msmt`
+namespace/assembly was renamed to `Msmt.Core` (and `BlueHeighliner.Msmt.Tests` to `Msmt.Core.Tests`), and its
+BouncyCastle TLS engine was replaced by OpenSSL via `native/msmttls`. It is used under the MIT License:
 
 ```
 MIT License
@@ -32,3 +32,11 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+## OpenSSL
+
+Source: https://openssl-library.org
+
+`native/msmttls` links against the system OpenSSL 3 libraries (`libssl`, `libcrypto`), and the container
+image includes the OpenSSL FIPS provider 3.1.2 (`fips.so`), built unmodified from the OpenSSL 3.1.2 release.
+OpenSSL 3.x is licensed under the Apache License 2.0: https://www.openssl.org/source/apache-license-2.0.txt

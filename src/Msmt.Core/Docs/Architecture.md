@@ -12,19 +12,20 @@ exactly what the ICD requires (one TLS version, two cipher suites in a fixed ord
 certificate authentication, mandatory SNI) and add the message-boundary framing on top, then get out of
 the way.
 
-## Built directly on BouncyCastle's TLS engine
+## TLS in OpenSSL, through a small C library
 
-.NET's built-in `SslStream` was considered and rejected: it has no public way to pin the exact two-suite
-cipher list the ICD requires in a fixed preference order, and no way to trigger a TLS 1.3 `KeyUpdate` on
-demand (needed for `MessageWithRekeying`) without a full renegotiation. `Org.BouncyCastle.Tls` exposes
-both as extension points, at the cost of implementing more of the client/server plumbing by hand.
+All TLS runs in OpenSSL so that it can run under a validated FIPS 140-3 module (the OpenSSL FIPS provider);
+see the repository README. The upstream library used BouncyCastle, whose only .NET FIPS module is FIPS 140-2,
+Historical, and .NET Framework-only.
 
-Its blocking stream API was rejected in turn, because a write fails while a read is waiting on the same
-stream and a blocked read or handshake ignores cancellation. A bidirectional connection needs a read
-outstanding at all times, so the library drives BouncyCastle's non-blocking protocol API over an
-asynchronous socket loop of its own. That also means no thread is ever blocked per connection, and every
-timeout and cancellation is an ordinary asynchronous one instead of a socket being closed underneath a
-blocked call.
+.NET's built-in `SslStream` was considered and rejected: it has no public way to trigger a TLS 1.3
+`KeyUpdate` on demand (needed for `MessageWithRekeying`), and on Windows it cannot pin the cipher list.
+Calling libssl directly from C# was rejected too, because several required calls are C macros and the
+client-hello and verify callbacks would run managed code in the middle of a native handshake. Instead,
+`native/msmttls` (about 400 lines of C) owns the `SSL_CTX`/`SSL` objects and exposes a flat byte-in/byte-out
+API, and `MsmtTlsChannel` drives it over an asynchronous socket loop of its own. The engine never touches
+the socket, so a read can be outstanding at all times while writes proceed, no thread is ever blocked per
+connection, and every timeout and cancellation is an ordinary asynchronous one.
 
 ## Two shapes of API, split by whether a connection is worth exposing
 

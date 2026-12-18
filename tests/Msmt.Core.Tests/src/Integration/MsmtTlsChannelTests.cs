@@ -21,7 +21,7 @@ public sealed class MsmtTlsChannelTests
         }
     }
 
-    /// <summary>A read that is waiting does not stop the same side from writing, the case BouncyCastle's blocking stream cannot handle.</summary>
+    /// <summary>A read that is waiting does not stop the same side from writing.</summary>
     [Fact]
     public async Task Write_WhileReadIsWaiting_Succeeds()
     {

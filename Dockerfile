@@ -118,6 +118,8 @@ COPY --from=native /out/libmsmttls.so /usr/local/lib/libmsmttls.so
 RUN ldconfig
 WORKDIR /app
 COPY --from=build /app ./
+# Mount points for certificates and SQLite databases, owned by the app user so named volumes inherit that.
+RUN mkdir -p /certs /data && chown "$APP_UID" /certs /data
 # HTTP API/console on 8080 (image default); MSMT listener port comes from Gateway:ListenPort.
 EXPOSE 8080 5001 5002
 ENV Gateway__RequireFips=true

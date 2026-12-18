@@ -1,0 +1,67 @@
+# Two MSMT gateway nodes exchanging ACP-128 messages over FIPS-mode TLS 1.3.
+#   docker compose up --build        then open http://localhost:6001 (node-a) and http://localhost:6002 (node-b)
+#   docker compose down -v           removes the containers, certificates and databases
+name: msmt
+
+x-node: &node
+  image: msmt-gateway
+  depends_on:
+    certs:
+      condition: service_completed_successfully
+  restart: unless-stopped
+
+services:
+  # One-shot: demo CA, node certificates (SAN = node name) and CRL into the shared volume.
+  certs:
+    build:
+      context: .
+      target: runtime
+    image: msmt-gateway
+    entrypoint: ["dotnet", "Msmt.Gateway.dll", "generate-certs", "/certs"]
+    volumes:
+      - certs:/certs
+
+  node-a:
+    <<: *node
+    environment:
+      Gateway__NodeName: node-a
+      Gateway__ListenPort: "5001"
+      Gateway__Certificate__CertPem: /certs/node-a.pem
+      Gateway__Certificate__KeyPem: /certs/node-a.key
+      Gateway__Certificate__CaPem: /certs/ca.pem
+      Gateway__Certificate__CrlPem__0: /certs/ca.crl.pem
+      Gateway__Database: Data Source=/data/node-a.db
+      Gateway__Peers__node-b__Host: node-b
+      Gateway__Peers__node-b__Port: "5002"
+      Gateway__Peers__node-b__ServerName: node-b
+      Gateway__Peers__node-b__ExpectedSubject: CN=node-b
+    ports:
+      - "6001:8080"
+    volumes:
+      - certs:/certs:ro
+      - node-a-data:/data
+
+  node-b:
+    <<: *node
+    environment:
+      Gateway__NodeName: node-b
+      Gateway__ListenPort: "5002"
+      Gateway__Certificate__CertPem: /certs/node-b.pem
+      Gateway__Certificate__KeyPem: /certs/node-b.key
+      Gateway__Certificate__CaPem: /certs/ca.pem
+      Gateway__Certificate__CrlPem__0: /certs/ca.crl.pem
+      Gateway__Database: Data Source=/data/node-b.db
+      Gateway__Peers__node-a__Host: node-a
+      Gateway__Peers__node-a__Port: "5001"
+      Gateway__Peers__node-a__ServerName: node-a
+      Gateway__Peers__node-a__ExpectedSubject: CN=node-a
+    ports:
+      - "6002:8080"
+    volumes:
+      - certs:/certs:ro
+      - node-b-data:/data
+
+volumes:
+  certs:
+  node-a-data:
+  node-b-data:

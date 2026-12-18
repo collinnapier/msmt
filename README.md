@@ -14,9 +14,11 @@ Run two copies (Node A and Node B) and they message each other.
 
 | Path | What it is |
 |------|------------|
-| `src/Msmt.Core/` | MSMT protocol library, copied from [Blue-Heighliner/Msmt](https://github.com/Blue-Heighliner/Msmt) (MIT) and renamed to `Msmt.Core`. See [LICENSE-THIRD-PARTY.md](LICENSE-THIRD-PARTY.md). `Docs/ICD.md` is a transcription of the MSMT ICD v1.2. |
+| `src/Msmt.Core/` | MSMT protocol library, based on [Blue-Heighliner/Msmt](https://github.com/Blue-Heighliner/Msmt) (MIT, renamed `Msmt.Core`) with its TLS engine replaced by OpenSSL. See [LICENSE-THIRD-PARTY.md](LICENSE-THIRD-PARTY.md). `Docs/ICD.md` is a transcription of the MSMT ICD v1.2. |
+| `native/msmttls/` | `libmsmttls`: the small C library through which `Msmt.Core` runs TLS 1.3 in OpenSSL (ICD settings, certificate and CRL checks, KeyUpdate rekeying), with its own tests. |
 | `src/Msmt.Gateway/` | The example gateway: ASP.NET Core minimal API + background services + EF Core SQLite. |
-| `tests/Msmt.Core.Tests/` | The library's own test suite (copied). |
+| `Dockerfile`, `docker/`, `docker-compose.yml` | FIPS image (validated OpenSSL FIPS provider), test stage, two-node demo. |
+| `tests/Msmt.Core.Tests/` | The library's test suite (upstream tests plus OpenSSL handshake, CRL and FIPS tests). |
 | `tests/Msmt.Gateway.Tests/` | Gateway unit tests and two-node end-to-end tests for every mode. |
 | `docs/superpowers/` | Design spec and implementation plan. |
 
@@ -32,16 +34,12 @@ Gateway internals (`src/Msmt.Gateway/`):
 
 ## Quick start
 
-Requires the .NET 10 runtime and an SDK that targets `net10.0`.
+MSMT TLS runs in OpenSSL through `libmsmttls`, so the gateway runs in the Linux container (Docker Desktop
+works on Windows). You don't need a local .NET SDK.
 
 ```sh
-# 1. Demo certificates (RSA 3072 CA + node-a / node-b), written to <repo>/certs (git-ignored).
-#    An explicit directory argument is relative to src/Msmt.Gateway; add --force to regenerate.
-dotnet run --project src/Msmt.Gateway -- generate-certs
-
-# 2. Two terminals
-dotnet run --project src/Msmt.Gateway --launch-profile NodeA   # HTTP :6001, MSMT :5001, DB node-a.db
-dotnet run --project src/Msmt.Gateway --launch-profile NodeB   # HTTP :6002, MSMT :5002, DB node-b.db
+docker compose up --build      # builds the FIPS image, generates demo certificates + CRL, starts node-a and node-b
+docker compose down -v         # stop and delete containers, certificates and databases
 ```
 
 Then open the **message console** for each node in a browser:
@@ -85,7 +83,7 @@ curl http://localhost:6002/messages/inbound      # the stored message, senderSub
 curl http://localhost:6001/health                # node, mode, MSMT port, peer reachability
 ```
 
-The OpenAPI document is at `http://localhost:6001/openapi/v1.json`.
+The OpenAPI document (`/openapi/v1.json`) is served in the `Development` environment only.
 
 ### HTTP API
 
@@ -111,8 +109,8 @@ nodes must be configured alike**. The library's session listener refuses message
 | Message with rekeying | `Gateway:Mode=Message`, `Gateway:RekeyLimit=5` (any value > 1; **same on both nodes**, the accepting side closes after its own limit) |
 | Session | `Gateway:Mode=Session` (`Gateway:Session:Lifetime` / `MaximumLifetime`, default 10 min) |
 
-For example, start both nodes with `--Gateway:Mode=Session` appended to the `dotnet run` command, or with the
-environment variable `Gateway__Mode=Session`.
+To switch, add the same settings to both nodes' `environment:` in `docker-compose.yml`, for example
+`Gateway__Mode: Session`, then run `docker compose up -d`.
 
 ## Delivery semantics
 
@@ -131,18 +129,55 @@ environment variable `Gateway__Mode=Session`.
   an identical body from the same sender within `DuplicateWindow` (24 h) and accepts it without storing it again.
 - Rows interrupted mid-send by a crash are re-queued at startup.
 
+## FIPS 140-3
+
+All cryptography in the container runs in OpenSSL with the **validated OpenSSL FIPS provider 3.1.2
+(FIPS 140-3, CMVP certificate #4985)** active and `default_properties = fips=yes`. That covers MSMT's TLS 1.3
+(via `libmsmttls`) and .NET's own X.509, RSA, SHA-256 and random numbers, which .NET performs through the
+system OpenSSL on Linux.
+
+- **How the module is built:** exactly as its security policy prescribes. The `fips` stage of the Dockerfile
+  downloads `openssl-3.1.2.tar.gz` (SHA-256 pinned), runs `./Configure enable-fips && make && make install_fips`,
+  and generates `fipsmodule.cnf` with that build's own `fipsinstall -self_test_onload`, so the self-tests run
+  each time the module loads on any host.
+- **How it's enforced:** [docker/openssl-fips.cnf](docker/openssl-fips.cnf) loads only the `fips` and `base`
+  providers. The image build fails unless the FIPS provider is active. The gateway refuses to start when
+  `Gateway:RequireFips` is true (the image default) and FIPS isn't active. `/node`, `/health` and the console
+  header show `fips` and the OpenSSL version.
+- **Not BouncyCastle:** Bouncy Castle's only .NET FIPS module (BC-FNA 1.0.2, #4416) is FIPS 140-2, Historical,
+  and validated on .NET Framework only. Its .NET FIPS 140-3 edition isn't released yet.
+
+**Compliance notes for the requirement owner:**
+
+- **ChaCha20-Poly1305 isn't FIPS-approved.** Under FIPS the ClientHello offers only `TLS_AES_256_GCM_SHA384`,
+  a deviation from ICD §5.3.2's two-suite list. Without the FIPS configuration the same code offers ChaCha20
+  first, in ICD order (both behaviours are tested).
+- **Operating environment.** Certificate #4985's tested operating environments don't include Ubuntu 26.04.
+  Running there relies on OpenSSL's statement that other OpenSSL releases (here 3.5.5) MAY use the
+  validated provider.
+- **Key exchange.** Groups are pinned to P-256/P-384/P-521, and signatures to RSA-PSS (SHA-256/384/512).
+
 ## Security notes
 
 - **Only configured peers can deliver messages.** An inbound message is accepted only if the sender's verified
   certificate subject equals some `Gateway:Peers:*:ExpectedSubject`. Any other sender is Rejected and logged,
   even if the CA signed its certificate.
-- **The demo is not ICD §5.3.4-compliant on hostnames.** It connects to `localhost` with
-  `RequireFullyQualifiedHostname=false`. Real deployments must use fully qualified DNS names in
-  `ServerName` and leave the check enabled.
+- **Revocation (ICD §5.3.1).** Set `Gateway:Certificate:CrlPem` to one or more CRL files. Every certificate
+  in a peer's chain must then be covered by a current CRL from its issuer; a revoked, CRL-less or
+  expired-CRL peer fails the handshake. With no CRLs configured, revocation isn't checked and the gateway
+  logs a warning at startup. Checks are offline only (no OCSP). `generate-certs` writes a 30-day `ca.crl.pem`
+  and accepts `--revoke <node>` for testing.
+- **Host names.** In the compose demo, peers address each other as `node-a`/`node-b`. The certificates carry
+  those names, and SNI is required and checked. Real deployments should use fully qualified DNS names
+  (ICD §5.3.4). Name matching is OpenSSL's: the CN is used only when a certificate has no DNS SAN, and
+  wildcards match one left-most label.
 - **Outgoing peer identity.** In session mode the gateway checks that the peer presents `ExpectedSubject`
-  before sending. In message mode the library doesn't expose the server's certificate, so the peer is
-  identified only by the TLS chain plus the `ServerName` check. Give each node its own hostname in its
-  certificate. The demo certificates both carry `localhost`.
+  before sending. In message mode the peer is identified by the TLS chain plus the `ServerName` check, so
+  give each node its own host name in its certificate.
+- **Intermediate CAs.** Nodes present only their own certificate. Put any intermediate CA certificates
+  peers need into the trusted-CA bundle (`Gateway:Certificate:CaPem`).
+- **`MsmtCredentials.FromStore`** relies on .NET's Linux certificate store, which can't derive trusted
+  authorities from intermediate stores. Use PEM files.
 - **Demo-only material.** The certificates are for demos and their private keys are unencrypted. The HTTP
   API has no authentication. It binds to `localhost` only and accepts only `localhost`/`127.0.0.1` Host
   headers (`AllowedHosts`). Put authentication (API key, JWT or mTLS) in front of it before exposing it.
@@ -150,8 +185,11 @@ environment variable `Gateway__Mode=Session`.
 ## Tests
 
 ```sh
-dotnet test Msmt.slnx
+docker build --target test .
 ```
 
-`Msmt.Gateway.Tests` starts real MSMT listeners on free loopback ports and covers message, message-with-rekeying
-and session modes end to end.
+The test stage first runs the native `libmsmttls` tests, then the whole .NET suite twice: once with the FIPS
+configuration (`MSMT_TEST_EXPECT_FIPS=1`) and once with OpenSSL's default provider (`MSMT_TEST_EXPECT_FIPS=0`).
+Tests that only make sense in one mode, such as RSA-1024 rejection or ChaCha20-first ordering, are reported as
+skipped in the other. `Msmt.Gateway.Tests` starts real MSMT listeners on free loopback ports and covers message,
+message-with-rekeying and session modes end to end.

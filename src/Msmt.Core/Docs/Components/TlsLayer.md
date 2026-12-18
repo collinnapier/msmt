@@ -1,60 +1,48 @@
 # TLS layer
 
-`MsmtTlsClient`/`MsmtTlsServer`/`RekeyableTlsClientProtocol`/`MsmtBcCryptography`/`MsmtTlsChannel` - the
-TLS 1.3 layer, built directly on `Org.BouncyCastle.Tls`.
+`native/msmttls` (C, OpenSSL 3) → `MsmtTlsNative` (P/Invoke) → `MsmtTlsContext` / `MsmtTlsConnection` →
+`MsmtTlsChannel`. `MsmtTlsClient` / `MsmtTlsServer` carry one connection's settings in and the verified peer
+identity out.
 
-`MsmtTlsClient`/`MsmtTlsServer` extend BouncyCastle's `DefaultTlsClient`/`DefaultTlsServer`, pinning
-`GetSupportedVersions()` to TLS 1.3 only and `GetSupportedCipherSuites()` to exactly
-`TLS_CHACHA20_POLY1305_SHA256` and `TLS_AES_256_GCM_SHA384`, in that order, per the ICD. `MsmtTlsClient`
-always presents a `ServerName` (SNI) extension from `MsmtNameTarget.ServerName`, and its nested
-`Authentication` verifies the server's certificate (`MsmtBcCryptography.IsTrusted`) and matching server
-name (`MatchesServerName`) before recording `ServerIdentity`, and supplies this client's own credentials
-when the server requests mutual authentication. `MsmtTlsServer.ProcessClientExtensions` rejects a handshake
-missing a server name extension or presenting an unacceptable one (see `RequireFullyQualifiedHostname`,
-declared per endpoint type, and `IsValidHostname`), and `NotifyClientCertificate`
-verifies the client's certificate the same way before recording `ClientIdentity`.
+## libmsmttls
 
-`MsmtBcCryptography` bridges .NET's `X509Certificate2`-based `MsmtCredentials` to BouncyCastle's own
-certificate/key types (`ToBcIdentity`), and implements the trust check both sides apply to the peer's
-presented chain (`IsTrusted`): built against a `CustomRootTrust` `X509Chain` seeded with the configured
-trusted authorities, requiring an RSA key of at least 2048 bits (`MinimumRsaKeySizeBits`), with revocation
-checked offline (against any already-cached CRL, never fetched live) and a missing/unavailable revocation
-source tolerated rather than treated as a failure. Only RSA identity certificates are supported -
-`ToBcIdentity` throws `NotSupportedException` for anything else - and `SelectSignatureAlgorithm` limits
-signature algorithm negotiation to the three RSA-PSS schemes (`rsa_pss_rsae_sha256/384/512`) BouncyCastle's
-engine can sign with directly. `MatchesServerName` implements RFC 6125 matching against a certificate's
-Subject Alternative Name entries (or Common Name, if no SAN extension is present), including a single
-leftmost wildcard DNS label.
+A context (`msmt_ctx_new`) holds everything that is the same for every connection made with one set of
+credentials in one role:
 
-## The channel
+| ICD / MSMT rule | OpenSSL setting |
+|-----------------|-----------------|
+| TLS 1.3 only (§5.3.3) | min = max = `TLS1_3_VERSION` |
+| Cipher suites in order (§5.3.2) | `TLS_CHACHA20_POLY1305_SHA256:TLS_AES_256_GCM_SHA384`; the FIPS provider removes ChaCha20 |
+| Approved key exchange | groups `secp256r1:secp384r1:secp521r1` |
+| RSA identities, RSA-PSS signatures | sigalgs (both directions) `rsa_pss_rsae_sha256/384/512`; a non-RSA peer leaf is rejected in the verify callback |
+| Key sizes (NIST SP 800-131A) | security level 2: RSA ≥ 2048 bits everywhere in the chain, no SHA-1 |
+| Mutual authentication | `SSL_VERIFY_PEER \| SSL_VERIFY_FAIL_IF_NO_PEER_CERT` in both roles |
+| Trust | an `X509_STORE` holding only `MsmtCredentials.TrustedAuthorities`; the chain must end at a root in it |
+| Revocation (§5.3.1) | when CRLs are given: `X509_V_FLAG_CRL_CHECK \| X509_V_FLAG_CRL_CHECK_ALL` |
+| SNI required (§5.3.4) | server `client_hello_cb`: no, malformed or invalid `server_name` → `unrecognized_name` alert |
+| Fresh handshake per connection | no tickets, no session cache, no early data |
 
-`MsmtTlsChannel` runs a TLS connection over a socket without ever blocking a thread. BouncyCastle's
-stream-based API can't be used here: a write fails while a read is waiting on the same stream, so a
-connection could never be read and written at once, which bidirectional sessions require; and a blocked
-read or handshake ignores cancellation, so the only way to interrupt one was to close the socket. The
-channel drives BouncyCastle's non-blocking protocol API instead (`OfferInput`, `ReadInput`,
-`WriteApplicationData`, `ReadOutput`).
+A connection (`msmt_conn_new`) runs over two growable memory BIOs. The client sends its target's server name
+as SNI and checks it against the server certificate (`SSL_set1_host`, no partial wildcards). Every call can
+produce bytes to send: a KeyUpdate reply from a read, or an alert from a failure. So the caller drains the
+output (`msmt_conn_take_output`) after every call. `msmt_conn_key_update` schedules a KeyUpdate that also
+asks the peer to update, then sends it immediately. Received KeyUpdates are counted, which the tests use.
 
-The handshake is a short loop: send whatever the protocol has produced, and while it is still handshaking,
-receive and offer more input. After it, two loops run. The read loop receives from the socket, offers the
-bytes to the protocol under a lock, and collects the decrypted application data and anything the protocol
-produced in response (a key update reply, an alert). The write loop is the only thing that sends: every
-producer, the read loop and `Write`, appends what it drained from the protocol to one ordered queue while
-still holding the lock, so bytes reach the wire in exactly the order the protocol produced them, which TLS
-record sequencing requires.
+`make test` runs native tests (two connections pumped against each other in memory). The Dockerfile runs
+them under the FIPS configuration and the default one.
 
-Two bounds keep a slow peer from costing unbounded memory or time. Decrypted data waits in a bounded queue
-(about 1 MiB); once it is full the read loop stops reading the socket and TCP flow control pushes back on
-the sender. `Write` splits data into record-sized slices and takes a credit for each, returned as the write
-loop sends it, so a writer waits when the socket is behind. Each chunk sent is also timed: if sending
-makes no progress for the stall timeout, the channel aborts with a `TimeoutException`, and every later read
-and write reports it.
+## .NET side
 
-Cancellation is ordinary: cancelling a `Read` or `Write` abandons that call and leaves the channel usable.
-`Abort` closes the socket at once, discarding what is queued; `Close` sends a TLS close notification, lets
-the queue go out, then closes. A read returns `0` when the remote side has closed the connection, and
-throws when the channel was aborted with a reason.
-
-`RekeyableTlsClientProtocol` extends `TlsClientProtocol` purely to expose `Send13KeyUpdate` (otherwise
-`protected`) as a public `Rekey()` method, since message-with-rekeying needs to trigger a key update
-between messages without a full handshake.
+- **`MsmtTlsContext.For(credentials, isServer, requireFqdn)`** builds the native context once per credentials
+  object and role, cached in a `ConditionalWeakTable`, from PEM exported out of `MsmtCredentials`: the identity
+  certificate, its RSA key as PKCS#8, the trusted authorities, and the CRLs. A non-RSA identity throws
+  `NotSupportedException`. If the native library is missing, for example on Windows, `PlatformNotSupportedException`
+  is thrown.
+- **`MsmtTlsConnection`** wraps one native connection. It handles status codes (`MSMT_ERROR` becomes an
+  `IOException` carrying OpenSSL's reason, such as "certificate verify failed: certificate has expired"),
+  draining output, reading all available application data, and the peer certificate.
+- **`MsmtTlsChannel`** holds the socket loops. The handshake loop sends output (including a failure's alert)
+  and feeds received bytes until the handshake completes. Then a read loop feeds the socket into the
+  engine and moves decrypted data into a bounded channel, and a single write loop sends engine output in
+  order, with send credits for backpressure and a stall timeout. All engine calls happen under one lock.
+- **`MsmtFips.IsEnabled`** is true when the `fips` provider is loaded and fetches default to `fips=yes`.
