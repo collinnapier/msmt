@@ -143,6 +143,10 @@ static int on_client_hello(SSL *ssl, int *alert, void *arg)
     } else if (!sni_host_name(ext, len, name, sizeof name)) {
         append(conn->error, sizeof conn->error, "client sent a malformed server_name (SNI)");
     } else if (is_ip_literal(name) ? ctx->require_fqdn : !is_dns_name(name)) {
+        /* The name is attacker-supplied: keep only host-name characters before it reaches any log. */
+        for (char *p = name; *p; p++) {
+            if (!isalnum((unsigned char)*p) && !strchr(".-:", *p)) *p = '?';
+        }
         char line[320];
         snprintf(line, sizeof line, "client server_name '%s' is not an acceptable host name", name);
         append(conn->error, sizeof conn->error, line);

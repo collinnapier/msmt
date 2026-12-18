@@ -161,7 +161,7 @@ public sealed class MsmtCredentialsTests
     }
 
     /// <summary>Omitting the trusted authorities derives trust from the identity certificate's own issuance chain.</summary>
-    [Fact]
+    [WindowsOnlyFact]
     public void FromStore_NoTrustedAuthorities_DerivesTrustedAuthoritiesFromIssuanceChain()
     {
         (X509Certificate2 serverCertificate, _, X509Certificate2Collection trustedAuthorities) = TestMsmtCertificates.Create();

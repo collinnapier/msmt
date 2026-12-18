@@ -1,5 +1,5 @@
 <Project Sdk="Microsoft.NET.Sdk">
-  <!-- Copied from https://github.com/Blue-Heighliner/Msmt (MIT, see LICENSE in this directory), renamed to Msmt.Core. -->
+  <!-- Based on https://github.com/Blue-Heighliner/Msmt (MIT, see LICENSE in this directory); TLS engine replaced by native/msmttls (OpenSSL). -->
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>
@@ -9,10 +9,10 @@
     <AssemblyName>Msmt.Core</AssemblyName>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <IsPackable>false</IsPackable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="BouncyCastle.Cryptography" Version="2.6.2" />
     <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="10.0.0" />
   </ItemGroup>
 </Project>

@@ -71,6 +71,36 @@ internal static class TestMsmtCertificates
         }
     }
 
+    /// <summary>Creates a CA (with its private key, for signing CRLs) and a server and client certificate it issued.</summary>
+    /// <returns>The authority, the server and client certificates, and the collection trusting the authority.</returns>
+    public static (X509Certificate2 Authority, X509Certificate2 Server, X509Certificate2 Client, X509Certificate2Collection TrustedAuthorities) CreateWithAuthority()
+    {
+        (X509Certificate2 authority, RSA authorityKey) = CreateAuthority();
+        using (authorityKey)
+        {
+            X509Certificate2 server = CreateLeaf(authority, authorityKey, "CN=msmt-server", DateTimeOffset.UtcNow.AddMinutes(-5), DateTimeOffset.UtcNow.AddDays(1), serverName: "127.0.0.1");
+            X509Certificate2 client = CreateLeaf(authority, authorityKey, "CN=msmt-client", DateTimeOffset.UtcNow.AddMinutes(-5), DateTimeOffset.UtcNow.AddDays(1), serverName: "127.0.0.1");
+            return (authority, server, client, [authority]); // CreateSelfSigned keeps the key, so it can sign CRLs
+        }
+    }
+
+    /// <summary>Creates a DER CRL signed by <paramref name="authority"/> (which must carry its private key) listing <paramref name="revoked"/>.</summary>
+    /// <param name="authority">The issuing CA, with its private key.</param>
+    /// <param name="nextUpdate">When the CRL expires; in the past for an expired CRL.</param>
+    /// <param name="revoked">The certificates to list as revoked.</param>
+    /// <returns>The DER-encoded CRL.</returns>
+    public static byte[] CreateCrl(X509Certificate2 authority, DateTimeOffset nextUpdate, params X509Certificate2[] revoked)
+    {
+        CertificateRevocationListBuilder builder = new();
+        foreach (X509Certificate2 certificate in revoked)
+        {
+            builder.AddEntry(certificate, DateTimeOffset.UtcNow.AddMinutes(-1));
+        }
+
+        DateTimeOffset thisUpdate = nextUpdate < DateTimeOffset.UtcNow ? nextUpdate.AddDays(-1) : DateTimeOffset.UtcNow.AddMinutes(-5);
+        return builder.Build(authority, 1, nextUpdate, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1, thisUpdate);
+    }
+
     /// <summary>Creates a self-signed certificate using an ECDSA key, which MSMT's RSA-only identity conversion does not support.</summary>
     /// <returns>The generated ECDSA certificate.</returns>
     public static X509Certificate2 CreateEcdsaOnly()

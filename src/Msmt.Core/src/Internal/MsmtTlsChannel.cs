@@ -2,10 +2,9 @@ namespace Msmt.Core.Internal;
 
 /// <summary>
 /// A TLS 1.3 connection over a socket that reads and writes concurrently and never blocks a thread.
-/// BouncyCastle's blocking stream can't do both at once (a write fails while a read is waiting) and
-/// ignores cancellation once blocked, so this drives its non-blocking protocol API instead: a read loop
-/// feeds received bytes in and collects decrypted data, and a single write loop sends whatever the
-/// protocol produces, in the order it was produced, so nothing here ever needs a socket close to be
+/// The TLS engine (<see cref="MsmtTlsConnection"/>, OpenSSL via libmsmttls) never touches the socket: a
+/// read loop feeds received bytes in and collects decrypted data, and a single write loop sends whatever
+/// the engine produces, in the order it was produced, so nothing here ever needs a socket close to be
 /// interrupted.
 /// </summary>
 internal interface IMsmtTlsChannel : IDisposable
@@ -73,8 +72,7 @@ internal sealed class MsmtTlsChannel(Socket socket, TimeSpan? stallTimeout) : IM
     private readonly TimeSpan closeTimeout = TimeSpan.FromSeconds(2);
     private readonly int chunkSize = 16 * 1024;
 
-    private TlsProtocol? protocol;
-    private RekeyableTlsClientProtocol? clientProtocol;
+    private MsmtTlsConnection? tls;
     private Task? readLoop;
     private Task? writeLoop;
     private byte[] leftover = [];
@@ -92,23 +90,26 @@ internal sealed class MsmtTlsChannel(Socket socket, TimeSpan? stallTimeout) : IM
     /// <inheritdoc />
     public Task Completion => completionSource.Task;
 
+    /// <summary>Gets the negotiated TLS 1.3 cipher suite, once the handshake has completed.</summary>
+    internal string? NegotiatedCipherSuite => tls?.CipherSuite;
+
+    /// <summary>Gets how many TLS 1.3 KeyUpdate messages the peer has sent.</summary>
+    internal int KeyUpdatesReceived => tls?.KeyUpdatesReceived ?? 0;
+
     /// <inheritdoc />
     public async Task ConnectAsClient(MsmtTlsClient client, CancellationToken cancellation)
     {
-        RekeyableTlsClientProtocol connecting = new();
-        clientProtocol = connecting;
-        protocol = connecting;
-        connecting.Connect(client);
+        Open(client.Credentials, isServer: false, requireFqdn: false, client.Target.ServerName);
         await Handshake(cancellation);
+        client.ServerIdentity = PeerIdentity();
     }
 
     /// <inheritdoc />
     public async Task AcceptAsServer(MsmtTlsServer server, CancellationToken cancellation)
     {
-        TlsServerProtocol accepting = new();
-        protocol = accepting;
-        accepting.Accept(server);
+        Open(server.Credentials, isServer: true, server.RequireFullyQualifiedHostname, serverName: null);
         await Handshake(cancellation);
+        server.ClientIdentity = PeerIdentity();
     }
 
     /// <inheritdoc />
@@ -178,8 +179,8 @@ internal sealed class MsmtTlsChannel(Socket socket, TimeSpan? stallTimeout) : IM
                 lock (protocolLock)
                 {
                     ThrowIfClosed();
-                    protocol!.WriteApplicationData(slice.Span);
-                    queued = Enqueue(DrainOutput(), releasesCredit: true);
+                    tls!.Write(slice.Span);
+                    queued = Enqueue(tls.TakeOutput(), releasesCredit: true);
                 }
             }
             finally
@@ -198,8 +199,8 @@ internal sealed class MsmtTlsChannel(Socket socket, TimeSpan? stallTimeout) : IM
         lock (protocolLock)
         {
             ThrowIfClosed();
-            clientProtocol!.Rekey();
-            Enqueue(DrainOutput(), releasesCredit: false);
+            tls!.KeyUpdate();
+            Enqueue(tls.TakeOutput(), releasesCredit: false);
         }
     }
 
@@ -216,14 +217,14 @@ internal sealed class MsmtTlsChannel(Socket socket, TimeSpan? stallTimeout) : IM
         {
             lock (protocolLock)
             {
-                if (protocol is { IsClosed: false })
+                if (tls is { IsClosed: false })
                 {
-                    protocol.Close();
-                    Enqueue(DrainOutput(), releasesCredit: false);
+                    tls.Shutdown();
+                    Enqueue(tls.TakeOutput(), releasesCredit: false);
                 }
             }
         }
-        catch (Exception exception) when (exception is IOException or InvalidOperationException)
+        catch (Exception exception) when (exception is IOException or InvalidOperationException or ObjectDisposedException)
         {
         }
 
@@ -259,6 +260,11 @@ internal sealed class MsmtTlsChannel(Socket socket, TimeSpan? stallTimeout) : IM
         inbound.Writer.TryComplete(reason);
         outbound.Writer.TryComplete();
 
+        lock (protocolLock)
+        {
+            tls?.Dispose();
+        }
+
         if (readLoop is null)
         {
             completionSource.TrySetResult();
@@ -267,6 +273,25 @@ internal sealed class MsmtTlsChannel(Socket socket, TimeSpan? stallTimeout) : IM
 
     /// <inheritdoc />
     public void Dispose() => Abort();
+
+    private void Open(MsmtCredentials credentials, bool isServer, bool requireFqdn, string? serverName)
+    {
+        try
+        {
+            tls = new MsmtTlsConnection(MsmtTlsContext.For(credentials, isServer, requireFqdn), serverName);
+        }
+        catch (Exception exception)
+        {
+            Abort(exception);
+            throw;
+        }
+    }
+
+    private MsmtIdentity PeerIdentity()
+    {
+        using X509Certificate2 certificate = tls!.PeerCertificate() ?? throw new IOException("The peer presented no certificate.");
+        return MsmtIdentity.FromCertificate(certificate);
+    }
 
     private async Task Handshake(CancellationToken cancellation)
     {
@@ -277,19 +302,41 @@ internal sealed class MsmtTlsChannel(Socket socket, TimeSpan? stallTimeout) : IM
             while (true)
             {
                 List<byte[]> output;
-                bool isHandshaking;
+                bool finished = false;
+                IOException? failure = null;
                 lock (protocolLock)
                 {
-                    output = DrainOutput();
-                    isHandshaking = protocol!.IsHandshaking;
+                    try
+                    {
+                        finished = tls!.Handshake();
+                    }
+                    catch (IOException exception)
+                    {
+                        failure = exception;
+                    }
+
+                    // On failure this is the alert telling the peer why.
+                    output = tls!.TakeOutput();
                 }
 
                 foreach (byte[] chunk in output)
                 {
-                    await socket.SendAsync(chunk, SocketFlags.None, cancellation);
+                    try
+                    {
+                        await socket.SendAsync(chunk, SocketFlags.None, cancellation);
+                    }
+                    catch (Exception) when (failure is not null)
+                    {
+                        break;
+                    }
                 }
 
-                if (!isHandshaking)
+                if (failure is not null)
+                {
+                    ExceptionDispatchInfo.Throw(failure);
+                }
+
+                if (finished)
                 {
                     break;
                 }
@@ -302,7 +349,7 @@ internal sealed class MsmtTlsChannel(Socket socket, TimeSpan? stallTimeout) : IM
 
                 lock (protocolLock)
                 {
-                    protocol!.OfferInput(buffer, 0, read);
+                    tls!.Feed(buffer.AsSpan(0, read));
                 }
             }
         }
@@ -315,7 +362,8 @@ internal sealed class MsmtTlsChannel(Socket socket, TimeSpan? stallTimeout) : IM
         List<byte[]> early;
         lock (protocolLock)
         {
-            early = DrainInput();
+            early = tls!.ReadAvailable();
+            Enqueue(tls.TakeOutput(), releasesCredit: false);
         }
 
         foreach (byte[] data in early)
@@ -349,18 +397,19 @@ internal sealed class MsmtTlsChannel(Socket socket, TimeSpan? stallTimeout) : IM
                 {
                     lock (protocolLock)
                     {
-                        protocol!.OfferInput(buffer, 0, read);
-                        received = DrainInput();
-                        Enqueue(DrainOutput(), releasesCredit: false);
-                        isClosed = protocol.IsClosed;
+                        tls!.Feed(buffer.AsSpan(0, read));
+                        received = tls.ReadAvailable();
+                        // Reading can produce output too: a KeyUpdate reply, or an alert.
+                        Enqueue(tls.TakeOutput(), releasesCredit: false);
+                        isClosed = tls.IsClosed;
                     }
                 }
-                catch (Exception)
+                catch (IOException)
                 {
-                    // BouncyCastle queues its fatal alert before throwing; flush it best-effort.
+                    // OpenSSL queues its fatal alert before failing; flush it best-effort.
                     lock (protocolLock)
                     {
-                        Enqueue(DrainOutput(), releasesCredit: false);
+                        Enqueue(tls!.TakeOutput(), releasesCredit: false);
                     }
 
                     throw;
@@ -445,37 +494,9 @@ internal sealed class MsmtTlsChannel(Socket socket, TimeSpan? stallTimeout) : IM
         return releasesCredit && output.Count > 0;
     }
 
-    private List<byte[]> DrainOutput()
-    {
-        List<byte[]> output = [];
-        int available;
-        while ((available = protocol!.GetAvailableOutputBytes()) > 0)
-        {
-            byte[] chunk = new byte[available];
-            protocol.ReadOutput(chunk, 0, available);
-            output.Add(chunk);
-        }
-
-        return output;
-    }
-
-    private List<byte[]> DrainInput()
-    {
-        List<byte[]> input = [];
-        int available;
-        while ((available = protocol!.GetAvailableInputBytes()) > 0)
-        {
-            byte[] chunk = new byte[available];
-            protocol.ReadInput(chunk, 0, available);
-            input.Add(chunk);
-        }
-
-        return input;
-    }
-
     private void ThrowIfClosed()
     {
-        if (IsClosed || protocol!.IsClosed)
+        if (IsClosed || tls!.IsClosed)
         {
             throw ClosedException();
         }

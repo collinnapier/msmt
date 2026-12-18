@@ -4,10 +4,10 @@ namespace Msmt.Core;
 /// The certificate-based identity and trust material an MSMT client or server authenticates with.
 /// </summary>
 /// <remarks>
-/// MSMT's pre-shared-key authentication mode is not implemented by this client/server; only
-/// certificate-based mutual authentication is offered. <see cref="Identity"/> must carry an RSA key,
-/// the only key type this implementation converts into the BouncyCastle TLS engine's own credential
-/// types.
+/// MSMT's pre-shared-key authentication mode is not implemented; only certificate-based mutual
+/// authentication is offered. <see cref="Identity"/> must carry an RSA key (the TLS signatures are RSA-PSS).
+/// Only the identity certificate itself is presented to peers, so any intermediate CA certificates a peer
+/// needs to verify it belong in that peer's <see cref="TrustedAuthorities"/>.
 /// </remarks>
 public sealed record MsmtCredentials
 {
@@ -160,4 +160,17 @@ public sealed record MsmtCredentials
 
     /// <summary>Gets the certificate authorities trusted to sign the remote peer's identity certificate.</summary>
     public required X509Certificate2Collection TrustedAuthorities { get; init; }
+
+    /// <summary>
+    /// Gets the certificate revocation lists (each DER or PEM) peer certificates are checked against. When
+    /// any are given, every certificate in a peer's chain must be covered by a current CRL from its issuer,
+    /// or the handshake fails; when none are given, revocation is not checked.
+    /// </summary>
+    public IReadOnlyList<byte[]> CertificateRevocationLists { get; init; } = [];
+
+    /// <summary>Returns a copy of these credentials that also checks revocation against the CRL files at <paramref name="paths"/>.</summary>
+    /// <param name="paths">Paths of DER or PEM CRL files.</param>
+    /// <returns>The new credentials.</returns>
+    public MsmtCredentials WithCrlFiles(params string[] paths) =>
+        this with { CertificateRevocationLists = [.. CertificateRevocationLists, .. paths.Select(File.ReadAllBytes)] };
 }
