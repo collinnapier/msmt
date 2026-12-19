@@ -1,58 +1,27 @@
 # syntax=docker/dockerfile:1
 #
-# MSMT gateway whose TLS 1.3 and .NET crypto run under the validated OpenSSL FIPS provider 3.1.2
-# (FIPS 140-3, CMVP #4985). See README.md, "FIPS 140-3". x86_64 only for now.
+# MSMT gateway whose TLS 1.3 and .NET crypto run under the validated OpenSSL FIPS provider 3.5.9
+# (FIPS 140-3, CMVP #5586). See README.md, "FIPS 140-3". x86_64 only for now.
 #
 #   docker build -t msmt-gateway .            # runtime image (default, last stage)
-#   docker build --target test .              # native tests, then all .NET tests in FIPS and non-FIPS mode
+#   docker build --target test .              # all .NET tests in FIPS and non-FIPS mode
+#
+# Builds offline apart from NuGet packages (from your mirror) and base images. Needs, prepared beforehand
+# (README.md, "Offline build"):
+#   docker/offline/dist/openssl-fips-provider-<FIPS_VERSION>-x86_64.tar.gz   from docker/offline/Containerfile
+#   native/msmttls/dist/libmsmttls.so                                       from native/msmttls/Containerfile,
+#                                                                           which also runs the native tests
+# The .NET images can be patched without rebuilding either.
 
-ARG FIPS_VERSION=3.1.2
-ARG FIPS_SHA256=a0ce69b8b97ea6a35b96875235aa453b966ba3cba8af2de23657d8b6767d6539
-ARG DOTNET_TAG=10.0-resolute
-ARG UBUNTU_TAG=26.04
-
-# The validated FIPS provider, built from the exact release tarball as its security policy prescribes.
-FROM ubuntu:${UBUNTU_TAG} AS fips
-ARG FIPS_VERSION
-ARG FIPS_SHA256
-RUN apt-get update \
- && apt-get install -y --no-install-recommends build-essential perl curl ca-certificates \
- && rm -rf /var/lib/apt/lists/*
-WORKDIR /src
-RUN curl -fsSLO "https://github.com/openssl/openssl/releases/download/openssl-${FIPS_VERSION}/openssl-${FIPS_VERSION}.tar.gz" \
- && echo "${FIPS_SHA256}  openssl-${FIPS_VERSION}.tar.gz" | sha256sum -c - \
- && tar xzf "openssl-${FIPS_VERSION}.tar.gz"
-WORKDIR /src/openssl-${FIPS_VERSION}
-RUN ./Configure enable-fips > /dev/null \
- && make -j"$(nproc)" > /dev/null \
- && make install_fips > /dev/null
-# -self_test_onload leaves out the install-status, so the config is valid on every host the image runs on;
-# the module's self-tests run each time it loads.
-RUN mkdir -p /out \
- && cp /usr/local/lib64/ossl-modules/fips.so /out/fips.so \
- && LD_LIBRARY_PATH="$PWD" ./apps/openssl fipsinstall -module /out/fips.so -out /out/fipsmodule.cnf -self_test_onload
+ARG FIPS_VERSION=3.5.9
+ARG DOTNET_TAG=10.0-noble
 
 # The FIPS files at their final paths, copied as one layer into every stage that needs them.
+# ADD unpacks the local tarball (fips.so, fipsmodule.cnf, BUILDINFO).
 FROM scratch AS fips-files
-COPY --from=fips /out/fips.so /usr/lib/x86_64-linux-gnu/ossl-modules/fips.so
-COPY --from=fips /out/fipsmodule.cnf /etc/ssl/fipsmodule.cnf
+ARG FIPS_VERSION
+ADD docker/offline/dist/openssl-fips-provider-${FIPS_VERSION}-x86_64.tar.gz /
 COPY docker/openssl-fips.cnf /etc/ssl/openssl-fips.cnf
-
-# libmsmttls.
-FROM ubuntu:${UBUNTU_TAG} AS native
-RUN apt-get update \
- && apt-get install -y --no-install-recommends build-essential libssl-dev \
- && rm -rf /var/lib/apt/lists/*
-WORKDIR /src
-COPY native/msmttls/ ./
-RUN make
-
-# Native tests in both modes: FIPS (AES-256-GCM only) and the distro default (ICD order, ChaCha20 first).
-FROM native AS native-test
-COPY --from=fips-files / /
-RUN OPENSSL_CONF=/etc/ssl/openssl-fips.cnf make test \
- && make test \
- && touch /native-tests-passed
 
 # Whole solution including tests. Restore from project files first so source edits keep the package layer.
 FROM mcr.microsoft.com/dotnet/sdk:${DOTNET_TAG} AS build
@@ -79,8 +48,7 @@ RUN dotnet publish src/Msmt.Gateway/Msmt.Gateway.csproj -c Release --no-restore 
 
 FROM build AS test
 COPY --from=fips-files / /
-COPY --from=native /src/libmsmttls.so /usr/local/lib/libmsmttls.so
-COPY --from=native-test /native-tests-passed /tmp/
+COPY native/msmttls/dist/libmsmttls.so /usr/local/lib/libmsmttls.so
 RUN ldconfig
 RUN echo "=== FIPS pass ===" \
  && OPENSSL_CONF=/etc/ssl/openssl-fips.cnf MSMT_TEST_EXPECT_FIPS=1 dotnet test Msmt.slnx -c Release --no-build \
@@ -93,7 +61,7 @@ COPY --from=fips-files / /
 ENV OPENSSL_CONF=/etc/ssl/openssl-fips.cnf
 RUN openssl list -providers -verbose | grep -A3 "^  fips" | grep -q "status: active" \
  && ! openssl list -providers | grep -q "^  default"
-COPY --from=native /src/libmsmttls.so /usr/local/lib/libmsmttls.so
+COPY native/msmttls/dist/libmsmttls.so /usr/local/lib/libmsmttls.so
 RUN ldconfig
 WORKDIR /app
 COPY --from=publish /app ./

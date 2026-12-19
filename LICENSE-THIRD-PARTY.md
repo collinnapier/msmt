@@ -38,5 +38,5 @@ SOFTWARE.
 Source: https://openssl-library.org
 
 `native/msmttls` links against the system OpenSSL 3 libraries (`libssl`, `libcrypto`), and the container
-image includes the OpenSSL FIPS provider 3.1.2 (`fips.so`), built unmodified from the OpenSSL 3.1.2 release.
+image includes the OpenSSL FIPS provider 3.5.9 (`fips.so`), built unmodified from the OpenSSL 3.5.9 release.
 OpenSSL 3.x is licensed under the Apache License 2.0: https://www.openssl.org/source/apache-license-2.0.txt

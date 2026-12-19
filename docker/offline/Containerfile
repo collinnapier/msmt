@@ -1,0 +1,66 @@
+# Builds the validated OpenSSL FIPS provider 3.5.9 (FIPS 140-3, CMVP #5586) and exports it as a tarball, so the
+# offline builds can use it without internet access. Run it on a machine with internet access; the build
+# context is this directory only:
+#
+#   podman build -f docker/offline/Containerfile -o docker/offline/dist docker/offline
+#   docker build -f docker/offline/Containerfile -o docker/offline/dist docker/offline      # same, with BuildKit
+#
+# Output in docker/offline/dist/:
+#   openssl-fips-provider-3.5.9-x86_64.tar.gz          fips.so, its fipsmodule.cnf and a BUILDINFO file, at paths
+#                                                      relative to /
+#   openssl-fips-provider-3.5.9-x86_64.tar.gz.sha256   check it after the transfer: sha256sum -c
+#
+# The main Dockerfile unpacks it onto the stock .NET runtime image, so that image can be patched without
+# rebuilding this; rebuild only for a new provider version. The OpenSSL policy (docker/openssl-fips.cnf) stays
+# in the repository. The packages for compiling libmsmttls come from fetch-native-deps.sh, next to this file.
+#
+# UBUNTU_IMAGE should match the distribution of the .NET runtime image (Ubuntu 24.04), so fips.so links against
+# a glibc no newer than the one it will run on.
+
+ARG UBUNTU_IMAGE=docker.io/library/ubuntu:24.04
+ARG FIPS_VERSION=3.5.9
+ARG FIPS_SHA256=603f5602e2eef00d77fbd429d34dcd5822bb301757a1bc9cdb24c670f1eb859a
+# Ubuntu's libssl3 looks for providers here (openssl version -m).
+ARG MODULES_DIR=/usr/lib/x86_64-linux-gnu/ossl-modules
+
+FROM ${UBUNTU_IMAGE} AS fips
+ARG UBUNTU_IMAGE
+ARG FIPS_VERSION
+ARG FIPS_SHA256
+ARG MODULES_DIR
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends build-essential perl curl ca-certificates \
+ && rm -rf /var/lib/apt/lists/*
+WORKDIR /src
+# Built from the exact release tarball, as the module's security policy prescribes.
+RUN curl -fsSLO "https://github.com/openssl/openssl/releases/download/openssl-${FIPS_VERSION}/openssl-${FIPS_VERSION}.tar.gz" \
+ && echo "${FIPS_SHA256}  openssl-${FIPS_VERSION}.tar.gz" | sha256sum -c - \
+ && tar xzf "openssl-${FIPS_VERSION}.tar.gz"
+WORKDIR /src/openssl-${FIPS_VERSION}
+RUN ./Configure enable-fips > /dev/null \
+ && make -j"$(nproc)" > /dev/null \
+ && make install_fips > /dev/null
+# -self_test_onload leaves out the install-status, so the config is valid on every host the module runs on;
+# the module's self-tests run each time it loads.
+RUN set -e; \
+    root=/out/root; name="openssl-fips-provider-${FIPS_VERSION}-x86_64"; \
+    mkdir -p "$root${MODULES_DIR}" "$root/etc/ssl" "$root/usr/share/doc/openssl-fips-provider"; \
+    cp /usr/local/lib64/ossl-modules/fips.so "$root${MODULES_DIR}/fips.so"; \
+    LD_LIBRARY_PATH="$PWD" ./apps/openssl fipsinstall -module "$root${MODULES_DIR}/fips.so" \
+        -out "$root/etc/ssl/fipsmodule.cnf" -self_test_onload; \
+    { echo "OpenSSL FIPS provider ${FIPS_VERSION} (FIPS 140-3, CMVP #5586)"; \
+      echo "source:        openssl-${FIPS_VERSION}.tar.gz sha256 ${FIPS_SHA256}"; \
+      echo "build:         ./Configure enable-fips && make && make install_fips"; \
+      echo "builder image: ${UBUNTU_IMAGE}"; \
+      echo "compiler:      $(gcc --version | head -n1)"; \
+      echo "built:         $(date -u +%Y-%m-%dT%H:%M:%SZ)"; \
+      echo "fips.so sha256 $(sha256sum "$root${MODULES_DIR}/fips.so" | cut -d' ' -f1)"; \
+    } > "$root/usr/share/doc/openssl-fips-provider/BUILDINFO"; \
+    cat "$root/usr/share/doc/openssl-fips-provider/BUILDINFO"; \
+    tar -C "$root" --sort=name --owner=0 --group=0 --numeric-owner -cf - etc usr | gzip -n > "/out/$name.tar.gz"; \
+    cd /out && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"; \
+    tar -tzvf "$name.tar.gz"
+
+# Only the two output files are exported.
+FROM scratch
+COPY --from=fips /out/*.tar.gz /out/*.tar.gz.sha256 /

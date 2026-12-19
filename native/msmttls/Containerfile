@@ -1,0 +1,35 @@
+# Builds libmsmttls offline in an Ubuntu 24.04 container and exports it to the host, where the main
+# Dockerfile picks it up. Run from the repository root (works the same in PowerShell, cmd or bash):
+#
+#   docker build -f native/msmttls/Containerfile -o native/msmttls/dist .
+#   podman build -f native/msmttls/Containerfile -o native/msmttls/dist .
+#
+# Output: native/msmttls/dist/libmsmttls.so
+#
+# Needs from docker/offline/dist/ (see README.md, "Offline build"):
+#   msmttls-build-deps-ubuntu-24.04-x86_64.tar.gz   from docker/offline/fetch-native-deps.sh; resolved against the
+#                                                   ubuntu:24.04 image recorded in its MANIFEST, which must be the
+#                                                   image used here
+#   openssl-fips-provider-3.5.9-x86_64.tar.gz       for the FIPS-mode native tests
+#
+# The native tests run in both modes, FIPS (AES-256-GCM only) and the distro default (ICD order, ChaCha20
+# first); the build fails if either fails. The runtime image is also Ubuntu 24.04, so the library runs there
+# against the same glibc and OpenSSL.
+
+ARG UBUNTU_IMAGE=docker.io/library/ubuntu:24.04
+ARG FIPS_VERSION=3.5.9
+
+FROM ${UBUNTU_IMAGE} AS build
+ARG FIPS_VERSION
+ADD docker/offline/dist/msmttls-build-deps-ubuntu-24.04-x86_64.tar.gz /tmp/debs/
+RUN dpkg -i /tmp/debs/*.deb > /dev/null && rm -rf /tmp/debs
+ADD docker/offline/dist/openssl-fips-provider-${FIPS_VERSION}-x86_64.tar.gz /
+COPY docker/openssl-fips.cnf /etc/ssl/openssl-fips.cnf
+WORKDIR /src
+COPY native/msmttls/msmttls.c native/msmttls/msmttls.h native/msmttls/test_msmttls.c native/msmttls/Makefile ./
+RUN make \
+ && OPENSSL_CONF=/etc/ssl/openssl-fips.cnf make test \
+ && make test
+
+FROM scratch
+COPY --from=build /src/libmsmttls.so /

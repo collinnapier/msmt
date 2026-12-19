@@ -38,7 +38,7 @@ MSMT TLS runs in OpenSSL through `libmsmttls`, so the gateway runs in the Linux 
 works on Windows). You don't need a local .NET SDK.
 
 ```sh
-docker compose up --build      # builds the FIPS image, generates demo certificates + CRL, starts node-a and node-b
+docker compose up --build      # builds the FIPS image (first do the steps in "Offline build"), generates demo certificates + CRL, starts node-a and node-b
 docker compose down -v         # stop and delete containers, certificates and databases
 ```
 
@@ -129,17 +129,59 @@ To switch, add the same settings to both nodes' `environment:` in `docker-compos
   an identical body from the same sender within `DuplicateWindow` (24 h) and accepts it without storing it again.
 - Rows interrupted mid-send by a crash are re-queued at startup.
 
+## Offline build
+
+The image build downloads nothing except NuGet packages (point `dotnet restore` at your mirror) and the base
+images. The FIPS provider and the build tools for `libmsmttls` are fetched once on a machine with internet
+access, then carried across as tarballs.
+
+**1. On the internet-connected machine (podman):**
+
+```sh
+podman build -f docker/offline/Containerfile -o docker/offline/dist docker/offline   # FIPS provider
+sh docker/offline/fetch-native-deps.sh                                              # .deb packages for libmsmttls
+```
+
+Copy `docker/offline/dist/` into the same place in the offline checkout, then check it with
+`sha256sum -c docker/offline/dist/*.sha256`.
+
+| Tarball | Contents | Rebuild when |
+| --- | --- | --- |
+| `openssl-fips-provider-3.5.9-x86_64.tar.gz` (~1 MB) | `fips.so`, `fipsmodule.cnf`, `BUILDINFO` | the FIPS provider version changes |
+| `msmttls-build-deps-ubuntu-24.04-x86_64.tar.gz` (~80 MB) | `.deb` files for `build-essential`, `libssl-dev` and their dependencies, plus a `MANIFEST` | you import a newer `ubuntu:24.04` |
+
+**2. On the offline PC, build `libmsmttls`** in an Ubuntu 24.04 container. This installs the packages, compiles,
+runs the native tests in FIPS and default mode, and writes `native/msmttls/dist/libmsmttls.so`:
+
+```sh
+docker build -f native/msmttls/Containerfile -o native/msmttls/dist .     # or podman build
+```
+
+Run it again whenever `native/msmttls/` changes.
+
+**3. Build the gateway image** as usual (`docker compose up --build` or `docker build -t msmt-gateway .`). It
+unpacks the FIPS tarball and copies in `libmsmttls.so` onto the stock .NET images.
+
+The offline registry needs `docker.io/library/ubuntu:24.04` and the `mcr.microsoft.com/dotnet/sdk` and
+`aspnet` `10.0-noble` images. The `.deb` files match the exact `ubuntu:24.04` image they were resolved against
+(its digest is in `MANIFEST`). If you import a newer one, fetch the packages again; otherwise `dpkg` stops on a
+version mismatch (for example `libc6-dev` needs the matching `libc6`). Everything (FIPS build, native build,
+.NET images) is Ubuntu 24.04. `libmsmttls` only needs `libssl.so.3` and glibc, so patched .NET images keep
+working without redoing steps 1 or 2.
+
 ## FIPS 140-3
 
-All cryptography in the container runs in OpenSSL with the **validated OpenSSL FIPS provider 3.1.2
-(FIPS 140-3, CMVP certificate #4985)** active and `default_properties = fips=yes`. That covers MSMT's TLS 1.3
+All cryptography in the container runs in OpenSSL with the **validated OpenSSL FIPS provider 3.5.9
+(FIPS 140-3, CMVP certificate #5586)** active and `default_properties = fips=yes`. That covers MSMT's TLS 1.3
 (via `libmsmttls`) and .NET's own X.509, RSA, SHA-256 and random numbers, which .NET performs through the
 system OpenSSL on Linux.
 
-- **How the module is built:** exactly as its security policy prescribes. The `fips` stage of the Dockerfile
-  downloads `openssl-3.1.2.tar.gz` (SHA-256 pinned), runs `./Configure enable-fips && make && make install_fips`,
-  and generates `fipsmodule.cnf` with that build's own `fipsinstall -self_test_onload`, so the self-tests run
-  each time the module loads on any host.
+- **How the module is built:** exactly as its security policy prescribes, once, separately from the image.
+  [docker/offline/Containerfile](docker/offline/Containerfile) downloads `openssl-3.5.9.tar.gz` (SHA-256
+  pinned), runs `./Configure enable-fips && make && make install_fips`, generates `fipsmodule.cnf` with that
+  build's own `fipsinstall -self_test_onload` (so the self-tests run each time the module loads on any host),
+  and exports both as a tarball (see [Offline build](#offline-build)). The main `Dockerfile` unpacks it onto
+  the stock .NET image, so there is no custom FIPS base image to maintain.
 - **How it's enforced:** [docker/openssl-fips.cnf](docker/openssl-fips.cnf) loads only the `fips` and `base`
   providers. The image build fails unless the FIPS provider is active. The gateway refuses to start when
   `Gateway:RequireFips` is true (the image default) and FIPS isn't active. `/node`, `/health` and the console
@@ -152,9 +194,10 @@ system OpenSSL on Linux.
 - **ChaCha20-Poly1305 isn't FIPS-approved.** Under FIPS the ClientHello offers only `TLS_AES_256_GCM_SHA384`,
   a deviation from ICD §5.3.2's two-suite list. Without the FIPS configuration the same code offers ChaCha20
   first, in ICD order (both behaviours are tested).
-- **Operating environment.** Certificate #4985's tested operating environments don't include Ubuntu 26.04.
-  Running there relies on OpenSSL's statement that other OpenSSL releases (here 3.5.5) MAY use the
-  validated provider.
+- **Operating environment.** The provider runs under Ubuntu 24.04's own OpenSSL library (3.0.13). That relies
+  on OpenSSL's statement (README-FIPS.md in the 3.5.9 release) that a validated provider may be used with an
+  OpenSSL library from any supported release from 3.0 onwards. Check Ubuntu 24.04 against the tested operating
+  environments in the [#5586 security policy](https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/5586).
 - **Key exchange.** Groups are pinned to P-256/P-384/P-521, and signatures to RSA-PSS (SHA-256/384/512).
 
 ## Security notes
@@ -189,7 +232,8 @@ system OpenSSL on Linux.
 docker build --target test .
 ```
 
-The test stage first runs the native `libmsmttls` tests, then the whole .NET suite twice: once with the FIPS
+The native `libmsmttls` tests run when the library is built (see [Offline build](#offline-build)). The test
+stage runs the whole .NET suite twice, against that build: once with the FIPS
 configuration (`MSMT_TEST_EXPECT_FIPS=1`) and once with OpenSSL's default provider (`MSMT_TEST_EXPECT_FIPS=0`).
 Tests that only make sense in one mode, such as RSA-1024 rejection or ChaCha20-first ordering, are reported as
 skipped in the other. `Msmt.Gateway.Tests` starts real MSMT listeners on free loopback ports and covers message,

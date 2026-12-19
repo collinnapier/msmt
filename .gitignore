@@ -9,3 +9,5 @@ certs/
 TestResults/
 .superpowers/
 .playwright-mcp/
+docker/offline/dist/
+native/msmttls/dist/
